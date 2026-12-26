@@ -1,0 +1,337 @@
+rules_version = '2';
+
+// Assumed Data Model (database: e-invitation-db):
+// - users/{userId}: uid (immutable, <=128), name (1..120), email (immutable, verified), photoURL ('' or https://, <=2048), organization (<=150), defaultWhatsappMessage (<=2000), role ('user', immutable), isActive (bool, immutable for user), createdAt (timestamp == request.time on create, immutable), updatedAt (timestamp == request.time)
+// - invitations/{invitationId}: SERVER-CREATED via POST /api/invitations; ownerId (immutable), title (1..160), category (enum, immutable), slug (4..80, verified in /slugs/{slug}), templateId (1..64), status (enum), eventData (validated keys & length bounds, <=30 keys), designSettings (strict keys/hex/enums/https URLs), sections (valid section list, <=11), enabledSections (bool map), settings (strict bools + whatsappMessage <=2000), coverPhotoUrl ('' | https:// | own /api/media/{id}), viewsCount (int >=0, immutable), publishedAt (null|timestamp), createdAt (immutable), updatedAt (== request.time)
+// - invitation_media/{mediaId}: SERVER-CREATED via POST /api/invitations/:id/media (magic bytes + max 20 photos); owner get/list/delete only
+// - guests/{guestId}: SERVER-CREATED via POST /api/invitations/:id/guests (max 500/invitation, CSPRNG code); owner get/list/delete; create/update denied
+// - rsvps/{rsvpId}: SERVER-CREATED; owner get/list/delete (active user on delete)
+// - wishes/{wishId}: SERVER-CREATED; owner get/list/delete & update isApproved only (active user on update/delete)
+// - templates/{templateId}: authenticated read (active or admin); SERVER-WRITTEN via /api/admin/templates with atomic audit log
+// - platform_settings/{settingId}: authenticated get 'general'; admin list; SERVER-WRITTEN via /api/admin/settings with atomic audit log
+// - admin_audit_logs/{logId}: admin get/list; immutable server-only writes
+// - slugs/{slug}: server-only uniqueness registry
+//
+// Access Matrix:
+// - users/{userId}: get: owner; list: deny; create: owner (verified email, role=='user', isActive==true, timestamps==request.time); update: owner & verified email & resource.isActive==true (immutable uid/email/role/isActive/createdAt); delete: deny
+// - invitations/{invitationId}: get, list: owner; create: deny (POST /api/invitations); update: active owner (immutable ownerId/category/templateId/viewsCount/createdAt, slug bound to /slugs/{slug}, coverPhotoUrl bound to own /api/media/{id}, publishedAt required when published); delete: deny (DELETE /api/invitations/:id/cascade)
+// - invitation_media/{mediaId}: get, list: owner; create, update: deny (POST /api/invitations/:id/media); delete: active owner
+// - guests/{guestId}: get, list: owner; create, update: deny (POST /api/invitations/:id/guests); delete: active owner
+// - rsvps/{rsvpId}: get, list: owner; create, update: deny; delete: active owner
+// - wishes/{wishId}: get, list: owner; create: deny; update: active owner (only isApproved); delete: active owner
+// - templates/{templateId}: get, list: authenticated & (isActive==true || isAdmin()); write: deny
+// - platform_settings/{settingId}: get: authenticated & settingId=='general'; list: admin; write: deny
+// - admin_audit_logs/{logId}: get, list: admin; write: deny
+// - slugs/{slug}: read, write: deny
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isActiveUser() {
+      return isAuthenticated()
+        && request.auth.token.email_verified == true
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('isActive', false) == true;
+    }
+
+    function isAdmin() {
+      return isAuthenticated()
+        && request.auth.token.email == 'pratiwiewie@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidEmail(email) {
+      return email is string
+        && email.size() >= 3
+        && email.size() <= 320
+        && email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+[.][a-zA-Z]{2,}$");
+    }
+
+    function isHttpsUrl(url) {
+      return url is string
+        && url.size() <= 2048
+        && url.matches("^https://[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?([.][A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+(:[0-9]{1,5})?(/.*)?$");
+    }
+
+    function isOptHttpsUrl(m, key) {
+      return !(key in m) || (m[key] is string && (m[key] == '' || isHttpsUrl(m[key])));
+    }
+
+    function isValidMapsUrl(m) {
+      return !('mapsUrl' in m)
+        || (m.mapsUrl is string
+          && (m.mapsUrl == ''
+            || (m.mapsUrl.size() <= 500
+              && m.mapsUrl.matches("^https://(((www[.])?google[.](com|co[.][a-z]{2}|com[.][a-z]{2}|[a-z]{2})/maps(/.*|[?].*)?)|(maps[.]google[.](com|co[.][a-z]{2}|com[.][a-z]{2}|[a-z]{2})(/.*|[?].*)?)|(maps[.]app[.]goo[.]gl/[A-Za-z0-9_-]+([?].*)?)|(goo[.]gl/maps/[A-Za-z0-9_-]+([?].*)?))$"))));
+    }
+
+    function isOptStr(m, key, maxLen) {
+      return !(key in m) || (m[key] is string && m[key].size() <= maxLen);
+    }
+
+    function isOptBool(m, key) {
+      return !(key in m) || m[key] is bool;
+    }
+
+    function isHexColor(val) {
+      return val is string && val.matches("^#[0-9a-fA-F]{6}$");
+    }
+
+    function isValidSlug(slug) {
+      return slug is string
+        && slug.size() >= 4
+        && slug.size() <= 80
+        && slug.matches("^[a-z0-9][a-z0-9-]{2,78}[a-z0-9]$");
+    }
+
+    function ownsSlug(slug, invitationId) {
+      return exists(/databases/$(database)/documents/slugs/$(slug))
+        && get(/databases/$(database)/documents/slugs/$(slug)).data.invitationId == invitationId
+        && get(/databases/$(database)/documents/slugs/$(slug)).data.ownerId == request.auth.uid;
+    }
+
+    function isValidCoverPhotoFormat(url) {
+      return url is string
+        && url.size() <= 2048
+        && (url == '' || isHttpsUrl(url) || url.matches("^/api/media/[a-zA-Z0-9_-]{1,128}$"));
+    }
+
+    function ownsCoverMedia(url, invitationId) {
+      return url == ''
+        || isHttpsUrl(url)
+        || (url.matches("^/api/media/[a-zA-Z0-9_-]{1,128}$")
+          && exists(/databases/$(database)/documents/invitation_media/$(url.split('/')[3]))
+          && get(/databases/$(database)/documents/invitation_media/$(url.split('/')[3])).data.ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/invitation_media/$(url.split('/')[3])).data.invitationId == invitationId);
+    }
+
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'name', 'email', 'photoURL', 'organization', 'defaultWhatsappMessage', 'role', 'isActive', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'name', 'email', 'photoURL', 'organization', 'defaultWhatsappMessage', 'role', 'isActive', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 120
+        && isValidEmail(data.email)
+        && data.photoURL is string && (data.photoURL == '' || isHttpsUrl(data.photoURL))
+        && data.organization is string && data.organization.size() <= 150
+        && data.defaultWhatsappMessage is string && data.defaultWhatsappMessage.size() <= 2000
+        && data.role == 'user'
+        && data.isActive is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDesignSettings(m) {
+      return m is map
+        && m.keys().hasAll(['primaryColor', 'accentColor', 'backgroundColor', 'surfaceColor', 'textColor', 'backgroundMode', 'fontHeading', 'fontBody', 'fontScale', 'ornament', 'animation', 'layoutVariant'])
+        && m.keys().hasOnly(['primaryColor', 'accentColor', 'backgroundColor', 'surfaceColor', 'textColor', 'backgroundMode', 'backgroundImageUrl', 'fontHeading', 'fontBody', 'fontScale', 'ornament', 'animation', 'layoutVariant', 'musicUrl'])
+        && isHexColor(m.primaryColor)
+        && isHexColor(m.accentColor)
+        && isHexColor(m.backgroundColor)
+        && isHexColor(m.surfaceColor)
+        && isHexColor(m.textColor)
+        && m.backgroundMode in ['solid', 'gradient', 'image']
+        && isOptHttpsUrl(m, 'backgroundImageUrl')
+        && m.fontHeading in ['ubuntu', 'jakarta', 'playfair', 'cormorant', 'amiri', 'great-vibes']
+        && m.fontBody in ['ubuntu', 'jakarta', 'playfair', 'cormorant', 'amiri', 'great-vibes']
+        && m.fontScale in ['compact', 'normal', 'large']
+        && m.ornament in ['none', 'floral', 'islamic-arch', 'geometric-gold', 'batik-frame', 'confetti']
+        && m.animation in ['none', 'fade', 'fade-up', 'zoom']
+        && m.layoutVariant in ['clean', 'centered', 'framed', 'card']
+        && isOptHttpsUrl(m, 'musicUrl');
+    }
+
+    function isValidInvSettings(m) {
+      return m is map
+        && m.keys().hasAll(['allowRsvp', 'allowWishes', 'moderateWishes', 'showGuestbookPublic', 'whatsappMessage'])
+        && m.keys().hasOnly(['allowRsvp', 'allowWishes', 'moderateWishes', 'showGuestbookPublic', 'whatsappMessage'])
+        && m.allowRsvp is bool
+        && m.allowWishes is bool
+        && m.moderateWishes is bool
+        && m.showGuestbookPublic is bool
+        && m.whatsappMessage is string && m.whatsappMessage.size() <= 2000;
+    }
+
+    function isValidSections(s) {
+      return s is list
+        && s.size() > 0
+        && s.size() <= 11
+        && s.toSet().size() == s.size()
+        && s.hasOnly(['cover', 'hero', 'greeting', 'eventDetails', 'countdown', 'location', 'story', 'gallery', 'rsvp', 'wishes', 'closing']);
+    }
+
+    function isValidEnabledSections(m) {
+      return m is map
+        && m.keys().hasOnly(['cover', 'hero', 'greeting', 'eventDetails', 'countdown', 'location', 'story', 'gallery', 'rsvp', 'wishes', 'closing'])
+        && isOptBool(m, 'cover')
+        && isOptBool(m, 'hero')
+        && isOptBool(m, 'greeting')
+        && isOptBool(m, 'eventDetails')
+        && isOptBool(m, 'countdown')
+        && isOptBool(m, 'location')
+        && isOptBool(m, 'story')
+        && isOptBool(m, 'gallery')
+        && isOptBool(m, 'rsvp')
+        && isOptBool(m, 'wishes')
+        && isOptBool(m, 'closing');
+    }
+
+    function isValidEventData(m) {
+      return m is map
+        && m.keys().size() <= 30
+        && m.keys().hasOnly(['groomName', 'groomParents', 'brideName', 'brideParents', 'akadDate', 'akadTime', 'receptionDate', 'receptionTime', 'childName', 'childNickname', 'parentsName', 'birthInfo', 'familyName', 'syukuranType', 'eventPurpose', 'familyMessage', 'organizerName', 'theme', 'agenda', 'celebrantName', 'ageTurning', 'hostName', 'dressCode', 'speakerName', 'topic', 'subtitle', 'date', 'time', 'venueName', 'venueAddress', 'mapsUrl', 'story', 'quote', 'additionalInfo', 'greeting', 'closing'])
+        && isOptStr(m, 'groomName', 120) && isOptStr(m, 'groomParents', 200)
+        && isOptStr(m, 'brideName', 120) && isOptStr(m, 'brideParents', 200)
+        && isOptStr(m, 'akadDate', 30) && isOptStr(m, 'akadTime', 60)
+        && isOptStr(m, 'receptionDate', 30) && isOptStr(m, 'receptionTime', 60)
+        && isOptStr(m, 'childName', 120) && isOptStr(m, 'childNickname', 60)
+        && isOptStr(m, 'parentsName', 200) && isOptStr(m, 'birthInfo', 160)
+        && isOptStr(m, 'familyName', 140) && isOptStr(m, 'syukuranType', 120)
+        && isOptStr(m, 'eventPurpose', 800) && isOptStr(m, 'familyMessage', 800)
+        && isOptStr(m, 'organizerName', 140) && isOptStr(m, 'theme', 140)
+        && isOptStr(m, 'agenda', 1000) && isOptStr(m, 'celebrantName', 120)
+        && isOptStr(m, 'ageTurning', 40) && isOptStr(m, 'hostName', 140)
+        && isOptStr(m, 'dressCode', 120) && isOptStr(m, 'speakerName', 200)
+        && isOptStr(m, 'topic', 160) && isOptStr(m, 'subtitle', 120)
+        && isOptStr(m, 'date', 30) && isOptStr(m, 'time', 60)
+        && isOptStr(m, 'venueName', 150) && isOptStr(m, 'venueAddress', 400)
+        && isValidMapsUrl(m)
+        && isOptStr(m, 'story', 1000)
+        && isOptStr(m, 'quote', 500) && isOptStr(m, 'additionalInfo', 500)
+        && isOptStr(m, 'greeting', 600) && isOptStr(m, 'closing', 600);
+    }
+
+    function isValidInvitation(data) {
+      return data.keys().hasAll(['ownerId', 'title', 'category', 'slug', 'templateId', 'status', 'eventData', 'designSettings', 'sections', 'enabledSections', 'settings', 'coverPhotoUrl', 'viewsCount', 'publishedAt', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'title', 'category', 'slug', 'templateId', 'status', 'eventData', 'designSettings', 'sections', 'enabledSections', 'settings', 'coverPhotoUrl', 'viewsCount', 'publishedAt', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128
+        && data.title is string && data.title.size() > 0 && data.title.size() <= 160
+        && data.category is string && data.category in ['wedding', 'khitanan', 'tasyakuran', 'halal_bihalal', 'birthday', 'aqiqah', 'pengajian', 'reunion', 'seminar', 'gathering', 'meeting', 'custom']
+        && isValidSlug(data.slug)
+        && data.templateId is string && data.templateId.size() > 0 && data.templateId.size() <= 64
+        && data.status in ['draft', 'published', 'archived', 'expired']
+        && isValidEventData(data.eventData)
+        && isValidDesignSettings(data.designSettings)
+        && isValidSections(data.sections)
+        && isValidEnabledSections(data.enabledSections)
+        && isValidInvSettings(data.settings)
+        && isValidCoverPhotoFormat(data.coverPhotoUrl)
+        && data.viewsCount is int && data.viewsCount >= 0
+        && (data.publishedAt == null || data.publishedAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWish(data) {
+      return data.keys().hasAll(['invitationId', 'ownerId', 'guestName', 'message', 'isApproved', 'createdAt'])
+        && data.keys().hasOnly(['invitationId', 'ownerId', 'guestName', 'message', 'isApproved', 'createdAt'])
+        && data.invitationId is string && data.invitationId.matches("^[a-zA-Z0-9_-]{1,128}$")
+        && data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128
+        && data.guestName is string && data.guestName.size() > 0 && data.guestName.size() <= 120
+        && data.message is string && data.message.size() > 0 && data.message.size() <= 600
+        && data.isApproved is bool
+        && data.createdAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId);
+      allow list: if false;
+      allow create: if isOwner(userId)
+        && request.resource.data.uid == userId
+        && request.resource.data.email == request.auth.token.email
+        && request.auth.token.email_verified == true
+        && request.resource.data.role == 'user'
+        && request.resource.data.isActive == true
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && isValidUser(request.resource.data);
+      allow update: if isOwner(userId)
+        && request.auth.token.email_verified == true
+        && resource.data.get('isActive', false) == true
+        && request.resource.data.updatedAt == request.time
+        && isValidUser(request.resource.data)
+        && areImmutableFieldsUnchanged(['uid', 'email', 'role', 'isActive', 'createdAt']);
+      allow delete: if false;
+    }
+
+    match /invitations/{invitationId} {
+      allow get, list: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+      allow create: if false;
+      allow update: if isActiveUser()
+        && resource.data.ownerId == request.auth.uid
+        && request.resource.data.updatedAt == request.time
+        && (request.resource.data.publishedAt == resource.data.get('publishedAt', null)
+          || (request.resource.data.status == 'published'
+            && resource.data.get('publishedAt', null) == null
+            && request.resource.data.publishedAt == request.time))
+        && (request.resource.data.status != 'published' || request.resource.data.publishedAt != null)
+        && isValidInvitation(request.resource.data)
+        && areImmutableFieldsUnchanged(['ownerId', 'category', 'templateId', 'viewsCount', 'createdAt'])
+        && (request.resource.data.slug == resource.data.slug || ownsSlug(request.resource.data.slug, invitationId))
+        && (request.resource.data.coverPhotoUrl == resource.data.coverPhotoUrl || ownsCoverMedia(request.resource.data.coverPhotoUrl, invitationId));
+      allow delete: if false;
+    }
+
+    match /invitation_media/{mediaId} {
+      allow get, list: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+      allow create, update: if false;
+      allow delete: if isActiveUser() && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /guests/{guestId} {
+      allow get, list: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+      allow create, update: if false;
+      allow delete: if isActiveUser() && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /rsvps/{rsvpId} {
+      allow get, list: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+      allow create, update: if false;
+      allow delete: if isActiveUser() && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /wishes/{wishId} {
+      allow get, list: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+      allow create: if false;
+      allow update: if isActiveUser()
+        && resource.data.ownerId == request.auth.uid
+        && isValidWish(request.resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isApproved']);
+      allow delete: if isActiveUser() && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /templates/{templateId} {
+      allow get, list: if isAuthenticated() && (resource.data.get('isActive', false) == true || isAdmin());
+      allow create, update, delete: if false;
+    }
+
+    match /platform_settings/{settingId} {
+      allow get: if isAuthenticated() && settingId == 'general';
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /admin_audit_logs/{logId} {
+      allow get, list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /slugs/{slug} {
+      allow read, write: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

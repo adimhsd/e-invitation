@@ -1,0 +1,175 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "Private authenticated user profile document.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 320 },
+        "photoURL": { "type": "string", "maxLength": 2048 },
+        "organization": { "type": "string", "maxLength": 150 },
+        "defaultWhatsappMessage": { "type": "string", "maxLength": 2000 },
+        "role": { "type": "string", "enum": ["user"] },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "description": "Firestore timestamp" },
+        "updatedAt": { "type": "string", "description": "Firestore timestamp" }
+      },
+      "required": ["uid", "name", "email", "role", "isActive", "createdAt", "updatedAt"]
+    },
+    "Invitation": {
+      "title": "Invitation",
+      "description": "Multi-event digital invitation owned by a user.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 160 },
+        "category": { "type": "string", "maxLength": 40 },
+        "slug": { "type": "string", "maxLength": 80, "pattern": "^[a-z0-9][a-z0-9-]{2,78}[a-z0-9]$" },
+        "templateId": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["draft", "published", "archived", "expired"] },
+        "eventData": { "type": "object", "description": "Flexible key-value map for category-specific event fields (<= 30 keys)" },
+        "designSettings": { "type": "object", "description": "Colors, fonts, background, ornament, animation, music URL (<= 20 keys)" },
+        "sections": { "type": "array", "description": "Ordered section keys (<= 15 items)" },
+        "enabledSections": { "type": "object", "description": "Boolean visibility flags per section key (<= 20 keys)" },
+        "settings": { "type": "object", "description": "RSVP, wishes, moderation, custom WA message settings (<= 15 keys)" },
+        "coverPhotoUrl": { "type": "string", "maxLength": 2048 },
+        "viewsCount": { "type": "number", "description": "Server-maintained view counter, initialized to 0" },
+        "publishedAt": { "type": "string", "description": "Nullable Firestore timestamp" },
+        "createdAt": { "type": "string", "description": "Firestore timestamp" },
+        "updatedAt": { "type": "string", "description": "Firestore timestamp" }
+      },
+      "required": ["ownerId", "title", "category", "slug", "templateId", "status", "eventData", "designSettings", "sections", "enabledSections", "settings", "viewsCount", "createdAt", "updatedAt"]
+    },
+    "InvitationMedia": {
+      "title": "Invitation Media",
+      "description": "Client-compressed WebP/JPEG image binary stored as base64, linked to an invitation.",
+      "type": "object",
+      "properties": {
+        "invitationId": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "kind": { "type": "string", "enum": ["cover", "gallery", "bg"] },
+        "mimeType": { "type": "string", "enum": ["image/webp", "image/jpeg", "image/png"] },
+        "dataBase64": { "type": "string", "maxLength": 180000 },
+        "caption": { "type": "string", "maxLength": 200 },
+        "sortOrder": { "type": "number" },
+        "createdAt": { "type": "string", "description": "Firestore timestamp" }
+      },
+      "required": ["invitationId", "ownerId", "kind", "mimeType", "dataBase64", "sortOrder", "createdAt"]
+    },
+    "Guest": {
+      "title": "Guest",
+      "description": "Invited guest entry with unique personalization code.",
+      "type": "object",
+      "properties": {
+        "invitationId": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "guestName": { "type": "string", "maxLength": 120 },
+        "guestCode": { "type": "string", "maxLength": 32 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "note": { "type": "string", "maxLength": 200 },
+        "attendanceStatus": { "type": "string", "enum": ["pending", "hadir", "tidak_hadir", "belum_pasti"] },
+        "numberOfGuests": { "type": "number" },
+        "createdAt": { "type": "string", "description": "Firestore timestamp" }
+      },
+      "required": ["invitationId", "ownerId", "guestName", "guestCode", "attendanceStatus", "numberOfGuests", "createdAt"]
+    },
+    "Rsvp": {
+      "title": "RSVP Entry",
+      "description": "Server-created guest attendance confirmation.",
+      "type": "object",
+      "properties": {
+        "invitationId": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "guestName": { "type": "string", "maxLength": 120 },
+        "guestCode": { "type": "string", "maxLength": 32 },
+        "attendanceStatus": { "type": "string", "enum": ["hadir", "tidak_hadir", "belum_pasti"] },
+        "numberOfGuests": { "type": "number" },
+        "message": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "description": "Firestore timestamp" }
+      },
+      "required": ["invitationId", "ownerId", "guestName", "attendanceStatus", "numberOfGuests", "message", "createdAt"]
+    },
+    "Wish": {
+      "title": "Guestbook Wish",
+      "description": "Server-created guestbook wish/prayer with owner moderation.",
+      "type": "object",
+      "properties": {
+        "invitationId": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "guestName": { "type": "string", "maxLength": 120 },
+        "message": { "type": "string", "maxLength": 600 },
+        "isApproved": { "type": "boolean" },
+        "createdAt": { "type": "string", "description": "Firestore timestamp" }
+      },
+      "required": ["invitationId", "ownerId", "guestName", "message", "isApproved", "createdAt"]
+    },
+    "Template": {
+      "title": "Invitation Template",
+      "description": "Reusable design identity template managed by platform admin.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 80 },
+        "styleKey": { "type": "string", "maxLength": 40 },
+        "description": { "type": "string", "maxLength": 300 },
+        "categories": { "type": "array", "description": "Supported category IDs (<= 20 items)" },
+        "configuration": { "type": "object", "description": "Default designSettings map (<= 20 keys)" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "description": "Firestore timestamp" }
+      },
+      "required": ["name", "styleKey", "categories", "configuration", "isActive", "createdAt"]
+    },
+    "PlatformSettings": {
+      "title": "Platform Settings",
+      "description": "General platform settings managed by admin.",
+      "type": "object",
+      "properties": {
+        "appName": { "type": "string", "maxLength": 80 },
+        "tagline": { "type": "string", "maxLength": 200 },
+        "supportText": { "type": "string", "maxLength": 400 },
+        "maxFreeInvitations": { "type": "number" },
+        "disabledCategories": { "type": "array", "description": "Disabled event category IDs (<= 20 items)" },
+        "updatedAt": { "type": "string", "description": "Firestore timestamp" }
+      },
+      "required": ["appName", "tagline", "supportText", "maxFreeInvitations", "updatedAt"]
+    },
+    "AdminAuditLog": {
+      "title": "Admin Audit Log",
+      "description": "Immutable server-recorded log of administrative actions.",
+      "type": "object",
+      "properties": {
+        "actorEmail": { "type": "string", "maxLength": 320 },
+        "action": { "type": "string", "maxLength": 100 },
+        "targetType": { "type": "string", "maxLength": 60 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "detail": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "description": "Firestore timestamp" }
+      },
+      "required": ["actorEmail", "action", "targetType", "targetId", "detail", "createdAt"]
+    },
+    "SlugRegistry": {
+      "title": "Slug Registry",
+      "description": "Server-only uniqueness registry mapping slug to invitationId and ownerId.",
+      "type": "object",
+      "properties": {
+        "invitationId": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "description": "Firestore timestamp" }
+      },
+      "required": ["invitationId", "ownerId", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": { "schema": "UserProfile", "description": "User profiles (owner read/write, admin read)" },
+    "/invitations/{invitationId}": { "schema": "Invitation", "description": "Digital invitations (owner CRUD, admin read)" },
+    "/invitation_media/{mediaId}": { "schema": "InvitationMedia", "description": "Compressed base64 images owned by parent invitation owner" },
+    "/guests/{guestId}": { "schema": "Guest", "description": "Invitation guest list with unique codes (owner CRUD, admin read)" },
+    "/rsvps/{rsvpId}": { "schema": "Rsvp", "description": "RSVP submissions (server create, owner read/delete, admin read)" },
+    "/wishes/{wishId}": { "schema": "Wish", "description": "Guestbook wishes (server create, owner read/moderate/delete, admin read)" },
+    "/templates/{templateId}": { "schema": "Template", "description": "Platform templates (authenticated active read, admin CRUD)" },
+    "/platform_settings/{settingId}": { "schema": "PlatformSettings", "description": "General config (authenticated get general, admin update)" },
+    "/admin_audit_logs/{logId}": { "schema": "AdminAuditLog", "description": "Server-written immutable admin audit trail" },
+    "/slugs/{slug}": { "schema": "SlugRegistry", "description": "Server-only slug reservation registry" }
+  }
+}

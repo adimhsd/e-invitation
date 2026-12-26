@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.env*
+firebase-applet-config.json
+.DS_Store
+*.tsbuildinfo
+coverage/
+*.log
