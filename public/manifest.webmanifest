@@ -1,6 +1,6 @@
 {
   "id": "/",
-  "name": "e-invitation — Undangan Digital",
+  "name": "e-invitation | Undangan Digital",
   "short_name": "e-invitation",
   "description": "Buat, sesuaikan, dan bagikan undangan digital elegan untuk pernikahan, khitanan, tasyakuran, halal bihalal, ulang tahun, reuni, dan seminar.",
   "lang": "id-ID",
@@ -45,7 +45,7 @@
       "sizes": "1200x630",
       "type": "image/png",
       "form_factor": "wide",
-      "label": "e-invitation — Platform Undangan Digital Multi-Acara"
+      "label": "e-invitation | Platform Undangan Digital Multi-Acara"
     }
   ],
   "shortcuts": [

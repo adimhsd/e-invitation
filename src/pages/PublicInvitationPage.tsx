@@ -38,8 +38,8 @@ export function PublicInvitationPage() {
         if (active) {
           setData(json as PublicPayload);
           document.title = json.invitation?.title
-            ? `${json.invitation.title} — Undangan Digital`
-            : 'Undangan Digital — e-invitation';
+            ? `e-invitation | ${json.invitation.title}`
+            : 'e-invitation | Undangan Digital';
         }
         fetch(`/api/public/invitations/${encodeURIComponent(slug)}/view`, { method: 'POST' }).catch(() => {});
       })

@@ -25,10 +25,29 @@ const PageFallback = (
   </div>
 );
 
+function getPageTitle(pathname: string, hash: string): string {
+  if (pathname === '/' && hash === '#templates') return 'e-invitation | Template';
+  if (pathname === '/') return 'e-invitation | Beranda';
+  if (pathname === '/login') return 'e-invitation | Login';
+  if (pathname === '/register') return 'e-invitation | Daftar';
+  if (pathname === '/dashboard') return 'e-invitation | Dashboard';
+  if (pathname === '/dashboard/invitations') return 'e-invitation | Daftar Undangan';
+  if (pathname === '/dashboard/create') return 'e-invitation | Buat Undangan';
+  if (pathname === '/dashboard/settings') return 'e-invitation | Pengaturan Profil';
+  if (/^\/dashboard\/invitations\/[^/]+\/edit$/.test(pathname)) return 'e-invitation | Edit Undangan';
+  if (/^\/dashboard\/invitations\/[^/]+\/guests$/.test(pathname)) return 'e-invitation | Kelola Tamu';
+  if (/^\/dashboard\/invitations\/[^/]+\/rsvp$/.test(pathname)) return 'e-invitation | RSVP & Ucapan';
+  if (pathname === '/admin') return 'e-invitation | Admin';
+  if (pathname.startsWith('/preview/')) return 'e-invitation | Pratinjau Undangan';
+  return 'e-invitation | Undangan Digital';
+}
+
 function ScrollManager() {
   const { pathname, hash } = useLocation();
 
   useEffect(() => {
+    document.title = getPageTitle(pathname, hash);
+
     if (hash) {
       const targetId = hash.slice(1);
       let attempts = 0;

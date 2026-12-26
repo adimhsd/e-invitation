@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link, useLocation } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { Mail, Menu, X, ShieldCheck, ExternalLink, LayoutDashboard, Download } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
@@ -14,6 +14,7 @@ export function Navbar() {
   const { user, cachedNavUser, isAdmin, loading, login, popupFallbackUrl, clearPopupFallback, isDeactivated } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const location = useLocation();
+  const navigate = useNavigate();
   const headerRef = useRef<HTMLElement | null>(null);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
@@ -83,8 +84,8 @@ export function Navbar() {
     if (location.pathname === '/') {
       e.preventDefault();
       window.scrollTo({ top: 0, behavior: 'smooth' });
-      if (window.location.hash) {
-        window.history.replaceState(null, '', '/');
+      if (location.hash) {
+        navigate('/', { replace: true });
       }
     }
   };
@@ -97,8 +98,8 @@ export function Navbar() {
       if (el) {
         el.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }
-      if (window.location.hash !== '#templates') {
-        window.history.replaceState(null, '', '/#templates');
+      if (location.hash !== '#templates') {
+        navigate('/#templates', { replace: true });
       }
     }
   };

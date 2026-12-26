@@ -2061,7 +2061,7 @@ app.get('/:slug', async (req, res, next) => {
     if (!inv) {
       return res.status(404).send(
         injectOgMeta(baseHtml, {
-          title: 'Undangan Tidak Ditemukan — e-invitation',
+          title: 'e-invitation | Undangan Tidak Ditemukan',
           description: 'Tautan undangan yang Anda buka tidak tersedia atau belum dipublikasikan.',
           image: origin ? `${origin}/og-default.png` : '/og-default.png',
           url: origin ? `${origin}/${encodeURIComponent(slug)}` : '',
@@ -2073,7 +2073,7 @@ app.get('/:slug', async (req, res, next) => {
     if (inv.status === 'archived' || inv.status === 'expired') {
       return res.status(410).send(
         injectOgMeta(baseHtml, {
-          title: 'Undangan Tidak Aktif — e-invitation',
+          title: 'e-invitation | Undangan Tidak Aktif',
           description:
             inv.status === 'archived'
               ? 'Undangan ini telah diarsipkan oleh penyelenggara.'
@@ -2088,7 +2088,7 @@ app.get('/:slug', async (req, res, next) => {
     if (inv.status !== 'published' || !(await isOwnerActive(inv.ownerId))) {
       return res.status(404).send(
         injectOgMeta(baseHtml, {
-          title: 'Undangan Tidak Ditemukan — e-invitation',
+          title: 'e-invitation | Undangan Tidak Ditemukan',
           description: 'Tautan undangan yang Anda buka tidak tersedia atau belum dipublikasikan.',
           image: origin ? `${origin}/og-default.png` : '/og-default.png',
           url: origin ? `${origin}/${encodeURIComponent(slug)}` : '',
@@ -2098,7 +2098,7 @@ app.get('/:slug', async (req, res, next) => {
     }
 
     const toName = asString(req.query.to, 80);
-    const title = toName ? `${inv.title} — Untuk ${toName}` : `${inv.title} — Undangan Digital`;
+    const title = toName ? `e-invitation | ${inv.title} (Untuk ${toName})` : `e-invitation | ${inv.title}`;
     const description = buildPublicSummary(inv) || 'Buka undangan digital untuk melihat detail acara, lokasi, dan konfirmasi kehadiran.';
     const ogImage = origin ? `${origin}/api/og/${encodeURIComponent(slug)}` : `/api/og/${encodeURIComponent(slug)}`;
     const canonical = `${CANONICAL_BASE_URL}/${encodeURIComponent(slug)}`;
@@ -2140,13 +2140,28 @@ app.get('/:slug', async (req, res, next) => {
   }
 });
 
+function getPrivateRouteTitle(reqPath) {
+  if (reqPath === '/login') return 'e-invitation | Login';
+  if (reqPath === '/register') return 'e-invitation | Daftar';
+  if (reqPath === '/dashboard') return 'e-invitation | Dashboard';
+  if (reqPath === '/dashboard/invitations') return 'e-invitation | Daftar Undangan';
+  if (reqPath === '/dashboard/create') return 'e-invitation | Buat Undangan';
+  if (reqPath === '/dashboard/settings') return 'e-invitation | Pengaturan Profil';
+  if (/^\/dashboard\/invitations\/[^/]+\/edit$/.test(reqPath)) return 'e-invitation | Edit Undangan';
+  if (/^\/dashboard\/invitations\/[^/]+\/guests$/.test(reqPath)) return 'e-invitation | Kelola Tamu';
+  if (/^\/dashboard\/invitations\/[^/]+\/rsvp$/.test(reqPath)) return 'e-invitation | RSVP & Ucapan';
+  if (reqPath === '/admin') return 'e-invitation | Admin';
+  if (reqPath.startsWith('/preview/')) return 'e-invitation | Pratinjau Undangan';
+  return 'e-invitation | Undangan Digital';
+}
+
 app.get('*', (req, res) => {
   if (req.path === '/') {
     return res.send(readIndexHtml());
   }
   return res.send(
     injectOgMeta(readIndexHtml(), {
-      title: 'e-invitation — Dashboard Undangan Digital',
+      title: getPrivateRouteTitle(req.path),
       description: 'Kelola undangan digital, daftar tamu, RSVP, dan buku tamu Anda di e-invitation.',
       image: `${CANONICAL_BASE_URL}/og-default.png`,
       robots: 'noindex, nofollow',
