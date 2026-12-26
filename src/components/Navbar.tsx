@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { Mail, Menu, X, ShieldCheck, ExternalLink, LayoutDashboard, Download } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
@@ -11,11 +11,30 @@ interface BeforeInstallPromptEvent extends Event {
 }
 
 export function Navbar() {
-  const { user, cachedNavUser, isAdmin, loading, login, logout, popupFallbackUrl, clearPopupFallback, isDeactivated } = useAuth();
+  const { user, cachedNavUser, isAdmin, loading, login, popupFallbackUrl, clearPopupFallback, isDeactivated } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const location = useLocation();
+  const headerRef = useRef<HTMLElement | null>(null);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (headerRef.current && !headerRef.current.contains(e.target as Node)) {
+        setMobileOpen(false);
+      }
+    };
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [mobileOpen]);
 
   const navUser = user
     ? {
@@ -104,7 +123,7 @@ export function Navbar() {
 
   return (
     <>
-      <header className="yaru-navbar">
+      <header ref={headerRef} className="yaru-navbar">
         <div
           style={{
             maxWidth: '1200px',
@@ -268,14 +287,6 @@ export function Navbar() {
                       {navUser.displayName}
                     </span>
                   </Link>
-                  <button
-                    type="button"
-                    onClick={logout}
-                    className="yaru-btn-secondary"
-                    style={{ padding: '0.38rem 0.78rem', fontSize: '0.82rem' }}
-                  >
-                    Logout
-                  </button>
                 </>
               ) : loading ? (
                 <div
@@ -305,8 +316,10 @@ export function Navbar() {
             <button
               type="button"
               onClick={() => setMobileOpen((v) => !v)}
-              className="md:hidden yaru-btn-secondary"
+              className="yaru-btn-secondary"
               aria-label="Toggle menu"
+              aria-expanded={mobileOpen}
+              aria-controls="yaru-nav-menu"
               style={{ padding: '0.38rem 0.5rem' }}
             >
               {mobileOpen ? <X size={18} /> : <Menu size={18} />}
@@ -316,15 +329,9 @@ export function Navbar() {
 
         {mobileOpen && (
           <nav
-            className="md:hidden"
-            style={{
-              padding: '0.6rem 1rem 0.9rem',
-              borderTop: '1px solid var(--border-subtle)',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '0.35rem',
-              backgroundColor: 'var(--bg-elevated)',
-            }}
+            id="yaru-nav-menu"
+            className="yaru-nav-dropdown"
+            aria-label="Menu navigasi"
           >
             <Link to="/" onClick={handleHomeClick} style={navLinkStyle(isActive('/'))}>
               Beranda

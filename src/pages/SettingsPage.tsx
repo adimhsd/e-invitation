@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { deleteUser } from 'firebase/auth';
 import { doc, serverTimestamp, updateDoc } from 'firebase/firestore';
-import { Save, Trash2, AlertTriangle } from 'lucide-react';
+import { Save, Trash2, AlertTriangle, LogOut } from 'lucide-react';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
@@ -17,6 +17,7 @@ export function SettingsPage() {
   const [organization, setOrganization] = useState('');
   const [waMsg, setWaMsg] = useState('');
   const [saving, setSaving] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
   const [confirmText, setConfirmText] = useState('');
   const [deleting, setDeleting] = useState(false);
 
@@ -61,6 +62,16 @@ export function SettingsPage() {
       handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}`);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    setLoggingOut(true);
+    try {
+      await logout();
+      navigate('/', { replace: true });
+    } finally {
+      setLoggingOut(false);
     }
   };
 
@@ -143,6 +154,33 @@ export function SettingsPage() {
           {saving ? 'Menyimpan...' : 'Simpan Profil'}
         </button>
       </form>
+
+      {/* Account Session */}
+      <div
+        className="yaru-card"
+        style={{
+          padding: '1.35rem',
+          marginBottom: '1.5rem',
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          flexWrap: 'wrap',
+          gap: '0.85rem',
+        }}
+      >
+        <div>
+          <h2 style={{ margin: '0 0 0.25rem', fontSize: '1.02rem', fontWeight: 700 }}>
+            Sesi Akun
+          </h2>
+          <p style={{ margin: 0, fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
+            Keluar dari sesi akun Google Anda pada perangkat ini.
+          </p>
+        </div>
+        <button type="button" disabled={loggingOut} onClick={handleLogout} className="yaru-btn-secondary">
+          <LogOut size={15} />
+          <span>{loggingOut ? 'Memproses...' : 'Logout'}</span>
+        </button>
+      </div>
 
       {/* Danger Zone */}
       <div className="yaru-card" style={{ padding: '1.35rem', borderColor: 'rgba(224, 27, 36, 0.45)' }}>
