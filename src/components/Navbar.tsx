@@ -11,11 +11,21 @@ interface BeforeInstallPromptEvent extends Event {
 }
 
 export function Navbar() {
-  const { user, isAdmin, loading, login, logout, popupFallbackUrl, clearPopupFallback, isDeactivated } = useAuth();
+  const { user, cachedNavUser, isAdmin, loading, login, logout, popupFallbackUrl, clearPopupFallback, isDeactivated } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const location = useLocation();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+
+  const navUser = user
+    ? {
+        displayName: user.displayName || user.email?.split('@')[0] || 'Pengguna',
+        photoURL: user.photoURL || '',
+      }
+    : loading
+      ? cachedNavUser
+      : null;
+  const navIsAdmin = isAdmin || (loading && Boolean(cachedNavUser?.isAdmin));
 
   useEffect(() => {
     const isStandalone = window.matchMedia?.('(display-mode: standalone)').matches;
@@ -49,10 +59,37 @@ export function Navbar() {
     setMobileOpen(false);
   };
 
+  const handleHomeClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
+    setMobileOpen(false);
+    if (location.pathname === '/') {
+      e.preventDefault();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      if (window.location.hash) {
+        window.history.replaceState(null, '', '/');
+      }
+    }
+  };
+
+  const handleTemplatesClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
+    setMobileOpen(false);
+    if (location.pathname === '/') {
+      e.preventDefault();
+      const el = document.getElementById('templates');
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+      if (window.location.hash !== '#templates') {
+        window.history.replaceState(null, '', '/#templates');
+      }
+    }
+  };
+
   const isActive = (path: string) => {
-    if (path === '/') return location.pathname === '/';
+    if (path === '/') return location.pathname === '/' && location.hash !== '#templates';
     return location.pathname.startsWith(path);
   };
+
+  const isTemplatesActive = location.pathname === '/' && location.hash === '#templates';
 
   const navLinkStyle = (active: boolean): React.CSSProperties => ({
     padding: '0.4rem 0.72rem',
@@ -71,6 +108,7 @@ export function Navbar() {
         <div
           style={{
             maxWidth: '1200px',
+            minHeight: '56px',
             margin: '0 auto',
             padding: '0.65rem 1rem',
             display: 'flex',
@@ -82,6 +120,7 @@ export function Navbar() {
           <div style={{ display: 'flex', alignItems: 'center', gap: '1.25rem', minWidth: 0 }}>
             <Link
               to="/"
+              onClick={handleHomeClick}
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
@@ -112,16 +151,16 @@ export function Navbar() {
             </Link>
 
             <nav className="hidden md:flex items-center gap-1" aria-label="Navigasi utama">
-              <Link to="/" style={navLinkStyle(isActive('/'))}>
+              <Link to="/" onClick={handleHomeClick} style={navLinkStyle(isActive('/'))}>
                 Beranda
               </Link>
-              <Link to="/#templates" style={navLinkStyle(false)}>
+              <Link to="/#templates" onClick={handleTemplatesClick} style={navLinkStyle(isTemplatesActive)}>
                 Template
               </Link>
               <Link to="/dashboard/create" style={navLinkStyle(isActive('/dashboard/create'))}>
                 Buat Undangan
               </Link>
-              {user && (
+              {navUser && (
                 <Link to="/dashboard" style={navLinkStyle(isActive('/dashboard') && !isActive('/dashboard/create'))}>
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
                     <LayoutDashboard size={15} />
@@ -129,7 +168,7 @@ export function Navbar() {
                   </span>
                 </Link>
               )}
-              {isAdmin && (
+              {navIsAdmin && (
                 <Link to="/admin" style={navLinkStyle(isActive('/admin'))}>
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
                     <ShieldCheck size={15} />
@@ -173,11 +212,7 @@ export function Navbar() {
             </button>
 
             <div id="auth-area" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-              {loading ? (
-                <span className="font-mono-yaru" style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                  ...
-                </span>
-              ) : user ? (
+              {navUser ? (
                 <>
                   <Link
                     to="/dashboard/settings"
@@ -196,11 +231,11 @@ export function Navbar() {
                       maxWidth: '185px',
                     }}
                   >
-                    {user.photoURL ? (
+                    {navUser.photoURL ? (
                       <img
-                        src={user.photoURL}
-                        alt={user.displayName || 'Profil'}
-                        style={{ width: '26px', height: '26px', borderRadius: '999px', objectFit: 'cover' }}
+                        src={navUser.photoURL}
+                        alt={navUser.displayName || 'Profil'}
+                        style={{ width: '26px', height: '26px', borderRadius: '999px', objectFit: 'cover', flexShrink: 0 }}
                         referrerPolicy="no-referrer"
                       />
                     ) : (
@@ -216,9 +251,10 @@ export function Navbar() {
                           display: 'inline-flex',
                           alignItems: 'center',
                           justifyContent: 'center',
+                          flexShrink: 0,
                         }}
                       >
-                        {(user.displayName || user.email || 'U')[0].toUpperCase()}
+                        {(navUser.displayName || 'U')[0].toUpperCase()}
                       </span>
                     )}
                     <span
@@ -229,7 +265,7 @@ export function Navbar() {
                         whiteSpace: 'nowrap',
                       }}
                     >
-                      {user.displayName || user.email?.split('@')[0]}
+                      {navUser.displayName}
                     </span>
                   </Link>
                   <button
@@ -241,6 +277,18 @@ export function Navbar() {
                     Logout
                   </button>
                 </>
+              ) : loading ? (
+                <div
+                  aria-hidden="true"
+                  style={{
+                    width: '84px',
+                    height: '34px',
+                    borderRadius: '8px',
+                    backgroundColor: 'var(--bg-elevated)',
+                    border: '1px solid var(--border-subtle)',
+                    opacity: 0.6,
+                  }}
+                />
               ) : (
                 <button
                   type="button"
@@ -278,13 +326,16 @@ export function Navbar() {
               backgroundColor: 'var(--bg-elevated)',
             }}
           >
-            <Link to="/" onClick={() => setMobileOpen(false)} style={navLinkStyle(isActive('/'))}>
+            <Link to="/" onClick={handleHomeClick} style={navLinkStyle(isActive('/'))}>
               Beranda
+            </Link>
+            <Link to="/#templates" onClick={handleTemplatesClick} style={navLinkStyle(isTemplatesActive)}>
+              Template
             </Link>
             <Link to="/dashboard/create" onClick={() => setMobileOpen(false)} style={navLinkStyle(isActive('/dashboard/create'))}>
               Buat Undangan
             </Link>
-            {user && (
+            {navUser && (
               <>
                 <Link to="/dashboard" onClick={() => setMobileOpen(false)} style={navLinkStyle(location.pathname === '/dashboard')}>
                   Dashboard
@@ -297,7 +348,7 @@ export function Navbar() {
                 </Link>
               </>
             )}
-            {isAdmin && (
+            {navIsAdmin && (
               <Link to="/admin" onClick={() => setMobileOpen(false)} style={navLinkStyle(isActive('/admin'))}>
                 Admin Dashboard
               </Link>

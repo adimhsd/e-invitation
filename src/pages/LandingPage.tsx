@@ -68,7 +68,7 @@ export function LandingPage() {
           overflow: 'hidden',
         }}
       >
-        <div style={{ maxWidth: '760px', padding: '0.75rem 0.25rem' }}>
+        <div style={{ width: '100%', padding: '0.5rem 0' }}>
           <span
             className="yaru-pill"
             style={{
@@ -102,7 +102,7 @@ export function LandingPage() {
               fontSize: 'clamp(0.92rem, 2vw, 1.06rem)',
               color: 'var(--text-secondary)',
               lineHeight: 1.65,
-              maxWidth: '640px',
+              width: '100%',
             }}
           >
             Satu akun untuk membuat berbagai undangan: pernikahan, khitanan, tasyakuran, halal bihalal,
@@ -240,7 +240,7 @@ export function LandingPage() {
       </section>
 
       {/* Template Gallery */}
-      <section id="templates" style={{ marginBottom: '2.5rem' }}>
+      <section id="templates" style={{ marginBottom: '2.5rem', scrollMarginTop: '84px' }}>
         <div style={{ marginBottom: '1rem' }}>
           <span className="font-mono-yaru" style={{ fontSize: '0.74rem', color: 'var(--color-primary)', textTransform: 'uppercase', letterSpacing: '0.08em' }}>
             Kustomisasi Tanpa Coding
