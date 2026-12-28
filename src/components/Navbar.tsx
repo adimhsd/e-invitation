@@ -11,7 +11,7 @@ interface BeforeInstallPromptEvent extends Event {
 }
 
 export function Navbar() {
-  const { user, cachedNavUser, isAdmin, loading, login, popupFallbackUrl, clearPopupFallback, isDeactivated } = useAuth();
+  const { user, cachedNavUser, isAdmin, loading, adminLoading, login, popupFallbackUrl, clearPopupFallback, isDeactivated } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const location = useLocation();
   const navigate = useNavigate();
@@ -45,7 +45,7 @@ export function Navbar() {
     : loading
       ? cachedNavUser
       : null;
-  const navIsAdmin = isAdmin || (loading && Boolean(cachedNavUser?.isAdmin));
+  const navIsAdmin = isAdmin || ((loading || adminLoading) && Boolean(cachedNavUser?.isAdmin));
 
   useEffect(() => {
     const isStandalone = window.matchMedia?.('(display-mode: standalone)').matches;

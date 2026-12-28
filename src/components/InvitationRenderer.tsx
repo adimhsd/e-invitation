@@ -252,10 +252,19 @@ export function InvitationRenderer({
           : '';
   const scaleMult = ds.fontScale === 'compact' ? 0.92 : ds.fontScale === 'large' ? 1.09 : 1;
 
+  const safeBgUrl =
+    ds.backgroundMode === 'image' &&
+    typeof ds.backgroundImageUrl === 'string' &&
+    /^https:\/\/([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,63}([/?][A-Za-z0-9._~:/?#[\]@!$&*+,=%-]*)?$/.test(
+      ds.backgroundImageUrl.trim()
+    )
+      ? ds.backgroundImageUrl.trim()
+      : '';
+
   const wrapperBg: React.CSSProperties =
-    ds.backgroundMode === 'image' && ds.backgroundImageUrl
+    safeBgUrl
       ? {
-          backgroundImage: `linear-gradient(rgba(15,12,12,0.72), rgba(15,12,12,0.78)), url(${ds.backgroundImageUrl})`,
+          backgroundImage: `linear-gradient(rgba(15,12,12,0.72), rgba(15,12,12,0.78)), url("${safeBgUrl}")`,
           backgroundSize: 'cover',
           backgroundPosition: 'center',
           backgroundAttachment: embedded ? 'scroll' : 'fixed',

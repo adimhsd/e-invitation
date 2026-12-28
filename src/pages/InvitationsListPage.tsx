@@ -122,7 +122,11 @@ export function InvitationsListPage() {
       });
       const json = await resp.json();
       if (!resp.ok) throw new Error(json.error || 'Gagal menghapus undangan.');
-      showToast('Undangan berhasil dihapus.', 'success');
+      if (json.cleanupIncomplete) {
+        showToast('Undangan dihapus, tetapi sebagian data terkait belum selesai dibersihkan.', 'error');
+      } else {
+        showToast('Undangan berhasil dihapus.', 'success');
+      }
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Gagal menghapus undangan.', 'error');
     } finally {
@@ -235,7 +239,22 @@ export function InvitationsListPage() {
                       /{inv.slug} • 👁 {inv.viewsCount || 0}
                     </div>
                   </div>
-                  <InvitationStatusBadge status={inv.status} />
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                    <InvitationStatusBadge status={inv.status} />
+                    {inv.archivedByAdmin && (
+                      <span
+                        className="yaru-pill"
+                        style={{
+                          fontSize: '0.68rem',
+                          padding: '0.12rem 0.48rem',
+                          backgroundColor: 'rgba(224,27,36,0.16)',
+                          color: 'var(--accent-danger)',
+                        }}
+                      >
+                        Diarsipkan Admin
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.45rem' }}>
@@ -254,7 +273,7 @@ export function InvitationsListPage() {
                 </div>
 
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem', borderTop: '1px solid var(--border-subtle)', paddingTop: '0.65rem' }}>
-                  {inv.status !== 'published' ? (
+                  {!inv.archivedByAdmin && inv.status === 'draft' && (
                     <button
                       type="button"
                       disabled={busyId === inv.id}
@@ -264,7 +283,8 @@ export function InvitationsListPage() {
                     >
                       <Globe size={13} /> Publikasikan
                     </button>
-                  ) : (
+                  )}
+                  {!inv.archivedByAdmin && inv.status === 'published' && (
                     <button
                       type="button"
                       disabled={busyId === inv.id}
@@ -281,7 +301,7 @@ export function InvitationsListPage() {
                   <button type="button" onClick={() => setShareTarget(inv)} className="yaru-btn-secondary" style={{ fontSize: '0.76rem', padding: '0.34rem 0.58rem' }}>
                     <Share2 size={13} />
                   </button>
-                  {inv.status !== 'archived' && (
+                  {!inv.archivedByAdmin && inv.status !== 'archived' && inv.status !== 'expired' && (
                     <button
                       type="button"
                       disabled={busyId === inv.id}
@@ -293,16 +313,18 @@ export function InvitationsListPage() {
                       <Archive size={13} />
                     </button>
                   )}
-                  <button
-                    type="button"
-                    disabled={busyId === inv.id}
-                    onClick={() => handleDelete(inv)}
-                    className="yaru-btn-danger"
-                    title="Hapus permanen"
-                    style={{ fontSize: '0.76rem', padding: '0.34rem 0.58rem', marginLeft: 'auto' }}
-                  >
-                    <Trash2 size={13} />
-                  </button>
+                  {!inv.archivedByAdmin && (
+                    <button
+                      type="button"
+                      disabled={busyId === inv.id}
+                      onClick={() => handleDelete(inv)}
+                      className="yaru-btn-danger"
+                      title="Hapus permanen"
+                      style={{ fontSize: '0.76rem', padding: '0.34rem 0.58rem', marginLeft: 'auto' }}
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  )}
                 </div>
               </div>
             );
@@ -328,7 +350,24 @@ export function InvitationsListPage() {
                     <div className="font-mono-yaru" style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>/{inv.slug}</div>
                   </td>
                   <td style={{ padding: '0.75rem 0.7rem' }}>{getCategoryDef(inv.category).shortLabel}</td>
-                  <td style={{ padding: '0.75rem 0.7rem' }}><InvitationStatusBadge status={inv.status} /></td>
+                  <td style={{ padding: '0.75rem 0.7rem' }}>
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
+                      <InvitationStatusBadge status={inv.status} />
+                      {inv.archivedByAdmin && (
+                        <span
+                          className="yaru-pill"
+                          style={{
+                            fontSize: '0.68rem',
+                            padding: '0.12rem 0.48rem',
+                            backgroundColor: 'rgba(224,27,36,0.16)',
+                            color: 'var(--accent-danger)',
+                          }}
+                        >
+                          Diarsipkan Admin
+                        </span>
+                      )}
+                    </div>
+                  </td>
                   <td className="font-mono-yaru" style={{ padding: '0.75rem 0.7rem' }}>{inv.viewsCount || 0}</td>
                   <td style={{ padding: '0.75rem 0.9rem', textAlign: 'right' }}>
                     <div style={{ display: 'inline-flex', gap: '0.35rem', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
@@ -336,7 +375,9 @@ export function InvitationsListPage() {
                       <Link to={`/dashboard/invitations/${inv.id}/guests`} className="yaru-btn-secondary" style={{ fontSize: '0.75rem', padding: '0.3rem 0.55rem', textDecoration: 'none' }}>Tamu</Link>
                       <Link to={`/dashboard/invitations/${inv.id}/rsvp`} className="yaru-btn-secondary" style={{ fontSize: '0.75rem', padding: '0.3rem 0.55rem', textDecoration: 'none' }}>RSVP</Link>
                       <button type="button" onClick={() => setShareTarget(inv)} className="yaru-btn-primary" style={{ fontSize: '0.75rem', padding: '0.3rem 0.55rem' }}>Bagikan</button>
-                      <button type="button" onClick={() => handleDelete(inv)} className="yaru-btn-danger" style={{ fontSize: '0.75rem', padding: '0.3rem 0.5rem' }}><Trash2 size={13} /></button>
+                      {!inv.archivedByAdmin && (
+                        <button type="button" onClick={() => handleDelete(inv)} className="yaru-btn-danger" style={{ fontSize: '0.75rem', padding: '0.3rem 0.5rem' }}><Trash2 size={13} /></button>
+                      )}
                     </div>
                   </td>
                 </tr>

@@ -16,7 +16,7 @@
         "createdAt": { "type": "string", "description": "Firestore timestamp" },
         "updatedAt": { "type": "string", "description": "Firestore timestamp" }
       },
-      "required": ["uid", "name", "email", "role", "isActive", "createdAt", "updatedAt"]
+      "required": ["uid", "name", "email", "photoURL", "organization", "defaultWhatsappMessage", "role", "isActive", "createdAt", "updatedAt"]
     },
     "Invitation": {
       "title": "Invitation",
@@ -30,17 +30,20 @@
         "templateId": { "type": "string", "maxLength": 64 },
         "status": { "type": "string", "enum": ["draft", "published", "archived", "expired"] },
         "eventData": { "type": "object", "description": "Flexible key-value map for category-specific event fields (<= 30 keys)" },
-        "designSettings": { "type": "object", "description": "Colors, fonts, background, ornament, animation, music URL (<= 20 keys)" },
-        "sections": { "type": "array", "description": "Ordered section keys (<= 15 items)" },
-        "enabledSections": { "type": "object", "description": "Boolean visibility flags per section key (<= 20 keys)" },
-        "settings": { "type": "object", "description": "RSVP, wishes, moderation, custom WA message settings (<= 15 keys)" },
+        "designSettings": { "type": "object", "description": "Colors, fonts, background, ornament, animation, music URL (12 required, <= 14 keys)" },
+        "sections": { "type": "array", "description": "Ordered unique section keys (1..11 items)" },
+        "enabledSections": { "type": "object", "description": "Boolean visibility flags per section key (<= 11 keys)" },
+        "settings": { "type": "object", "description": "RSVP, wishes, moderation, custom WA message settings (5 required keys)" },
         "coverPhotoUrl": { "type": "string", "maxLength": 2048 },
         "viewsCount": { "type": "number", "description": "Server-maintained view counter, initialized to 0" },
+        "archivedByAdmin": { "type": "boolean", "description": "Server-only moderation lock preventing owner re-publish, edits, or deletes" },
+        "archivedReason": { "type": "string", "maxLength": 300, "description": "Server-only moderation reason when archived by admin" },
+        "previousStatus": { "type": "string", "enum": ["draft", "published", "expired"], "description": "Server-only status saved before admin archive so unarchive never revives expired invitations" },
         "publishedAt": { "type": "string", "description": "Nullable Firestore timestamp" },
         "createdAt": { "type": "string", "description": "Firestore timestamp" },
         "updatedAt": { "type": "string", "description": "Firestore timestamp" }
       },
-      "required": ["ownerId", "title", "category", "slug", "templateId", "status", "eventData", "designSettings", "sections", "enabledSections", "settings", "viewsCount", "createdAt", "updatedAt"]
+      "required": ["ownerId", "title", "category", "slug", "templateId", "status", "eventData", "designSettings", "sections", "enabledSections", "settings", "coverPhotoUrl", "viewsCount", "publishedAt", "createdAt", "updatedAt"]
     },
     "InvitationMedia": {
       "title": "Invitation Media",
@@ -139,14 +142,49 @@
       "description": "Immutable server-recorded log of administrative actions.",
       "type": "object",
       "properties": {
+        "actorUid": { "type": "string", "maxLength": 128 },
         "actorEmail": { "type": "string", "maxLength": 320 },
         "action": { "type": "string", "maxLength": 100 },
         "targetType": { "type": "string", "maxLength": 60 },
         "targetId": { "type": "string", "maxLength": 128 },
+        "targetEmail": { "type": "string", "maxLength": 320 },
+        "targetTitle": { "type": "string", "maxLength": 160 },
+        "targetSlug": { "type": "string", "maxLength": 80 },
+        "targetOwnerId": { "type": "string", "maxLength": 128 },
+        "archivedInvitationIds": { "type": "array", "description": "IDs of published invitations archived during deactivation" },
+        "archivedInvitationsCount": { "type": "number", "description": "Count of published invitations archived during deactivation" },
+        "reason": { "type": "string", "maxLength": 300 },
         "detail": { "type": "string", "maxLength": 500 },
         "createdAt": { "type": "string", "description": "Firestore timestamp" }
       },
       "required": ["actorEmail", "action", "targetType", "targetId", "detail", "createdAt"]
+    },
+    "AdminRegistry": {
+      "title": "Admin Registry",
+      "description": "Server-only registry mapping verified admin UIDs to active status.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 320 },
+        "isActive": { "type": "boolean" },
+        "grantedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "description": "Firestore timestamp" },
+        "updatedAt": { "type": "string", "description": "Firestore timestamp" }
+      },
+      "required": ["uid", "email", "isActive", "createdAt", "updatedAt"]
+    },
+    "AdminGrant": {
+      "title": "Admin Grant",
+      "description": "Server-only one-time grant/revocation state per lowercase email so deleted admin docs are never auto-recreated.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 320 },
+        "status": { "type": "string", "enum": ["pending", "claimed", "revoked"] },
+        "uid": { "type": "string", "maxLength": 128 },
+        "grantedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "description": "Firestore timestamp" }
+      },
+      "required": ["email", "status", "updatedAt"]
     },
     "SlugRegistry": {
       "title": "Slug Registry",
@@ -161,15 +199,17 @@
     }
   },
   "firestore": {
-    "/users/{userId}": { "schema": "UserProfile", "description": "User profiles (owner read/write, admin read)" },
-    "/invitations/{invitationId}": { "schema": "Invitation", "description": "Digital invitations (owner CRUD, admin read)" },
-    "/invitation_media/{mediaId}": { "schema": "InvitationMedia", "description": "Compressed base64 images owned by parent invitation owner" },
-    "/guests/{guestId}": { "schema": "Guest", "description": "Invitation guest list with unique codes (owner CRUD, admin read)" },
-    "/rsvps/{rsvpId}": { "schema": "Rsvp", "description": "RSVP submissions (server create, owner read/delete, admin read)" },
-    "/wishes/{wishId}": { "schema": "Wish", "description": "Guestbook wishes (server create, owner read/moderate/delete, admin read)" },
-    "/templates/{templateId}": { "schema": "Template", "description": "Platform templates (authenticated active read, admin CRUD)" },
-    "/platform_settings/{settingId}": { "schema": "PlatformSettings", "description": "General config (authenticated get general, admin update)" },
-    "/admin_audit_logs/{logId}": { "schema": "AdminAuditLog", "description": "Server-written immutable admin audit trail" },
+    "/users/{userId}": { "schema": "UserProfile", "description": "User profiles (owner get/create/update only; list/delete denied; admin read via backend only)" },
+    "/invitations/{invitationId}": { "schema": "Invitation", "description": "Digital invitations (server create/delete; owner get/list/update when unlocked and not archived/expired; admin moderation via backend only)" },
+    "/invitation_media/{mediaId}": { "schema": "InvitationMedia", "description": "Compressed base64 images (server create; owner get/list/delete when parent not admin-archived and not archived/expired, or parent deleted)" },
+    "/guests/{guestId}": { "schema": "Guest", "description": "Invitation guest list with unique codes (server create; owner get/list/delete when parent not admin-archived and not archived/expired, or parent deleted)" },
+    "/rsvps/{rsvpId}": { "schema": "Rsvp", "description": "RSVP submissions (server create; owner get/list/delete when parent not admin-archived and not archived/expired, or parent deleted)" },
+    "/wishes/{wishId}": { "schema": "Wish", "description": "Guestbook wishes (server create; owner get/list, update isApproved when parent editable, delete when parent not admin-archived and not archived/expired, or parent deleted)" },
+    "/templates/{templateId}": { "schema": "Template", "description": "Platform templates (authenticated active read or admin read; server write via backend)" },
+    "/platform_settings/{settingId}": { "schema": "PlatformSettings", "description": "General config (authenticated get general, admin list; server write via backend)" },
+    "/admin_audit_logs/{logId}": { "schema": "AdminAuditLog", "description": "Server-written immutable admin audit trail (admin get/list)" },
+    "/admins/{uid}": { "schema": "AdminRegistry", "description": "Server-only admin registry checked by Firestore rules and backend" },
+    "/admin_grants/{grantId}": { "schema": "AdminGrant", "description": "Server-only one-time admin grant and revocation state per email" },
     "/slugs/{slug}": { "schema": "SlugRegistry", "description": "Server-only slug reservation registry" }
   }
 }

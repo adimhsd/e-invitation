@@ -156,13 +156,14 @@ export function CreateInvitationPage() {
 
     const mapsUrl = String(eventData.mapsUrl || '').trim();
     const googleMapsRe =
-      /^https:\/\/(((www\.)?google\.(com|co\.[a-z]{2}|com\.[a-z]{2}|[a-z]{2})\/maps(\/.*|\?.*)?)|(maps\.google\.(com|co\.[a-z]{2}|com\.[a-z]{2}|[a-z]{2})(\/.*|\?.*)?)|(maps\.app\.goo\.gl\/[A-Za-z0-9_-]+(\?.*)?)|(goo\.gl\/maps\/[A-Za-z0-9_-]+(\?.*)?))$/;
-    if (mapsUrl && !googleMapsRe.test(mapsUrl)) {
+      /^https:\/\/(((www\.)?google\.(com|co\.id|co\.uk|co\.jp|co\.in|co\.nz|co\.za|co\.kr|co\.th|com\.au|com\.sg|com\.my|com\.ph|com\.br|com\.mx|com\.tr|com\.tw|com\.hk|com\.vn|de|fr|es|it|nl|ca|pl|se|ch|at|be|dk|fi|no|pt|ie)\/maps([/?][A-Za-z0-9._~:/?#[\]@!$&*+,=%()-]*)?)|(maps\.google\.(com|co\.id|co\.uk|co\.jp|co\.in|co\.nz|co\.za|co\.kr|co\.th|com\.au|com\.sg|com\.my|com\.ph|com\.br|com\.mx|com\.tr|com\.tw|com\.hk|com\.vn|de|fr|es|it|nl|ca|pl|se|ch|at|be|dk|fi|no|pt|ie)((\/maps([/?][A-Za-z0-9._~:/?#[\]@!$&*+,=%()-]*)?)|(\/?([?][A-Za-z0-9._~:/?#[\]@!$&*+,=%()-]*)?)))|(maps\.app\.goo\.gl\/[A-Za-z0-9_-]+([?][A-Za-z0-9._~:/?#[\]@!$&*+,=%()-]*)?)|(goo\.gl\/maps\/[A-Za-z0-9_-]+([?][A-Za-z0-9._~:/?#[\]@!$&*+,=%()-]*)?))$/;
+    const dotSegmentRe = /(\/|%2f)(\.|%2e){1,2}(\/|%2f|[?#]|$)/i;
+    if (mapsUrl && (!googleMapsRe.test(mapsUrl) || dotSegmentRe.test(mapsUrl))) {
       showToast('Tautan Google Maps harus berupa URL https:// Google Maps yang valid.', 'error');
       setStep(3);
       return;
     }
-    const hostHttpsRe = /^https:\/\/[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+(:[0-9]{1,5})?(\/.*)?$/;
+    const hostHttpsRe = /^https:\/\/([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,63}([/?][A-Za-z0-9._~:/?#[\]@!$&*+,=%-]*)?$/;
     const musicUrl = String(designSettings.musicUrl || '').trim();
     const bgUrl = String(designSettings.backgroundImageUrl || '').trim();
     const finalCoverExternal = externalCoverUrl.trim();

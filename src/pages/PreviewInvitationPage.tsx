@@ -134,7 +134,7 @@ export function PreviewInvitationPage() {
           <button type="button" onClick={handleCopy} className="yaru-btn-secondary" style={{ fontSize: '0.8rem', padding: '0.35rem 0.65rem' }}>
             <Copy size={14} /> Salin Link
           </button>
-          {inv.status !== 'published' && (
+          {inv.status === 'draft' && !inv.archivedByAdmin && (
             <button type="button" onClick={handlePublish} className="yaru-btn-primary" style={{ fontSize: '0.8rem', padding: '0.35rem 0.75rem' }}>
               <Globe size={14} /> Publikasikan
             </button>

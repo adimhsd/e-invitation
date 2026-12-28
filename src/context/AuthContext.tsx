@@ -2,7 +2,6 @@ import React, { createContext, useCallback, useContext, useEffect, useRef, useSt
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import {
-  ADMIN_EMAIL,
   auth,
   db,
   getStandaloneUrl,
@@ -16,26 +15,37 @@ import { DEFAULT_WHATSAPP_MESSAGE } from '../utils/whatsapp';
 import { useToast } from './ToastContext';
 
 export interface CachedNavUser {
+  uid: string;
   displayName: string;
   photoURL: string;
   isAdmin: boolean;
 }
 
 const AUTH_HINT_KEY = 'e_inv_auth_hint';
+const STRICT_HTTPS_RE = /^https:\/\/([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,63}([/?][A-Za-z0-9._~:/?#[\]@!$&*+,=%-]*)?$/;
+
+function sanitizeHttpsPhoto(url?: string | null): string {
+  const clean = typeof url === 'string' ? url.trim() : '';
+  return clean && clean.length <= 2048 && STRICT_HTTPS_RE.test(clean) ? clean : '';
+}
 
 function readCachedNavUser(): CachedNavUser | null {
   try {
     const raw = localStorage.getItem(AUTH_HINT_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || typeof parsed.displayName !== 'string') return null;
-    const photoURL =
-      typeof parsed.photoURL === 'string' && (parsed.photoURL === '' || parsed.photoURL.startsWith('https://'))
-        ? parsed.photoURL
-        : '';
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      typeof parsed.uid !== 'string' ||
+      typeof parsed.displayName !== 'string'
+    ) {
+      return null;
+    }
     return {
+      uid: parsed.uid.slice(0, 128),
       displayName: parsed.displayName.slice(0, 120),
-      photoURL,
+      photoURL: sanitizeHttpsPhoto(parsed.photoURL),
       isAdmin: Boolean(parsed.isAdmin),
     };
   } catch {
@@ -57,6 +67,7 @@ interface AuthContextValue {
   profile: UserProfile | null;
   cachedNavUser: CachedNavUser | null;
   loading: boolean;
+  adminLoading: boolean;
   isAdmin: boolean;
   isDeactivated: boolean;
   popupFallbackUrl: string | null;
@@ -73,6 +84,7 @@ const AuthContext = createContext<AuthContextValue>({
   profile: null,
   cachedNavUser: null,
   loading: true,
+  adminLoading: false,
   isAdmin: false,
   isDeactivated: false,
   popupFallbackUrl: null,
@@ -90,10 +102,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [cachedNavUser, setCachedNavUser] = useState<CachedNavUser | null>(() => readCachedNavUser());
   const [loading, setLoading] = useState(true);
+  const [adminLoading, setAdminLoading] = useState(false);
+  const [isAdmin, setIsAdmin] = useState(false);
   const [popupFallbackUrl, setPopupFallbackUrl] = useState<string | null>(() =>
     isEmbeddedIframe() ? getStandaloneUrl() : null
   );
   const inFlightProfileRef = useRef<Map<string, Promise<void>>>(new Map());
+  const sessionReqIdRef = useRef(0);
 
   const ensureUserProfile = useCallback(async (firebaseUser: User) => {
     const existing = inFlightProfileRef.current.get(firebaseUser.uid);
@@ -110,11 +125,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           return;
         }
         if (!firebaseUser.emailVerified) return;
+        const safeName = (firebaseUser.displayName || '').trim() || (firebaseUser.email?.split('@')[0] || '').trim() || 'Pengguna';
         const newProfile: UserProfile = {
           uid: firebaseUser.uid,
-          name: (firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Pengguna').slice(0, 120),
+          name: safeName.slice(0, 120),
           email: (firebaseUser.email || '').slice(0, 320),
-          photoURL: (firebaseUser.photoURL || '').slice(0, 2048),
+          photoURL: sanitizeHttpsPhoto(firebaseUser.photoURL),
           organization: '',
           defaultWhatsappMessage: DEFAULT_WHATSAPP_MESSAGE,
           role: 'user',
@@ -134,20 +150,65 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await task;
   }, []);
 
+  const syncAdminSession = useCallback(async (firebaseUser: User) => {
+    const reqId = ++sessionReqIdRef.current;
+    setAdminLoading(true);
+    try {
+      const token = await firebaseUser.getIdToken();
+      const resp = await fetch('/api/auth/session', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (sessionReqIdRef.current !== reqId) return;
+      if (!resp.ok) {
+        setIsAdmin(false);
+        return;
+      }
+      const data = await resp.json().catch(() => ({}));
+      if (sessionReqIdRef.current !== reqId) return;
+      const verifiedAdmin = Boolean(data?.isAdmin);
+      setIsAdmin(verifiedAdmin);
+      const safeName = (firebaseUser.displayName || '').trim() || (firebaseUser.email?.split('@')[0] || '').trim() || 'Pengguna';
+      const hint: CachedNavUser = {
+        uid: firebaseUser.uid,
+        displayName: safeName.slice(0, 120),
+        photoURL: sanitizeHttpsPhoto(firebaseUser.photoURL),
+        isAdmin: verifiedAdmin,
+      };
+      setCachedNavUser(hint);
+      writeCachedNavUser(hint);
+    } catch {
+      if (sessionReqIdRef.current === reqId) setIsAdmin(false);
+    } finally {
+      if (sessionReqIdRef.current === reqId) setAdminLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (firebaseUser) => {
       setUser(firebaseUser);
       if (firebaseUser) {
+        const prev = readCachedNavUser();
+        const safeName = (firebaseUser.displayName || '').trim() || (firebaseUser.email?.split('@')[0] || '').trim() || 'Pengguna';
         const hint: CachedNavUser = {
-          displayName: (firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Pengguna').slice(0, 120),
-          photoURL: firebaseUser.photoURL && firebaseUser.photoURL.startsWith('https://') ? firebaseUser.photoURL : '',
-          isAdmin: Boolean(firebaseUser.email === ADMIN_EMAIL && firebaseUser.emailVerified),
+          uid: firebaseUser.uid,
+          displayName: safeName.slice(0, 120),
+          photoURL: sanitizeHttpsPhoto(firebaseUser.photoURL),
+          isAdmin: Boolean(prev && prev.uid === firebaseUser.uid && prev.isAdmin),
         };
+        setIsAdmin(false);
+        setAdminLoading(true);
         setCachedNavUser(hint);
         writeCachedNavUser(hint);
         setLoading(false);
-        void ensureUserProfile(firebaseUser).catch(() => {});
+        void ensureUserProfile(firebaseUser)
+          .catch(() => {})
+          .finally(() => {
+            void syncAdminSession(firebaseUser);
+          });
       } else {
+        sessionReqIdRef.current += 1;
+        setIsAdmin(false);
+        setAdminLoading(false);
         setProfile(null);
         setCachedNavUser(null);
         writeCachedNavUser(null);
@@ -155,7 +216,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
     });
     return () => unsub();
-  }, [ensureUserProfile]);
+  }, [ensureUserProfile, syncAdminSession]);
 
   const login = useCallback(async (): Promise<User | null> => {
     try {
@@ -185,6 +246,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const logout = useCallback(async () => {
     await signOut(auth);
+    sessionReqIdRef.current += 1;
+    setIsAdmin(false);
+    setAdminLoading(false);
     setProfile(null);
     setCachedNavUser(null);
     writeCachedNavUser(null);
@@ -211,7 +275,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return auth.currentUser.getIdToken();
   }, []);
 
-  const isAdmin = Boolean(user && user.email === ADMIN_EMAIL && user.emailVerified);
   const isDeactivated = Boolean(profile && profile.isActive === false);
 
   return (
@@ -221,6 +284,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         profile,
         cachedNavUser,
         loading,
+        adminLoading,
         isAdmin,
         isDeactivated,
         popupFallbackUrl,

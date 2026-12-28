@@ -103,6 +103,8 @@ export interface InvitationDoc {
   settings: InvitationSettings;
   coverPhotoUrl: string;
   viewsCount: number;
+  archivedByAdmin?: boolean;
+  archivedReason?: string;
   publishedAt?: Timestamp | string | null;
   createdAt?: Timestamp | string | null;
   updatedAt?: Timestamp | string | null;
@@ -184,10 +186,18 @@ export interface PlatformSettingsDoc {
 
 export interface AdminAuditLog {
   id: string;
+  actorUid?: string;
   actorEmail: string;
   action: string;
   targetType: string;
   targetId: string;
+  targetEmail?: string;
+  targetTitle?: string;
+  targetSlug?: string;
+  targetOwnerId?: string;
+  archivedInvitationIds?: string[];
+  archivedInvitationsCount?: number;
+  reason?: string;
   detail: string;
   createdAt: string | null;
 }

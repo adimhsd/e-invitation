@@ -21,7 +21,13 @@ const adminApp = getApps().length
 const db = getFirestore(adminApp, firebaseConfig.firestoreDatabaseId);
 const adminAuth = getAuth(adminApp);
 
-const ADMIN_EMAIL = 'pratiwiewie@gmail.com';
+const BOOTSTRAP_ADMIN_EMAIL = 'pratiwiewie@gmail.com';
+const INITIAL_ADMIN_EMAILS = new Set(
+  (process.env.INITIAL_ADMIN_EMAILS || '')
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean)
+);
 const CANONICAL_BASE_URL = 'https://e-invitation.cloud.run';
 const PORT = Number(process.env.PORT) || 8080;
 const HOST = process.env.K_SERVICE ? '0.0.0.0' : '127.0.0.1';
@@ -424,12 +430,30 @@ async function deleteByField(collectionName, field, value) {
   return deleted;
 }
 
-async function deleteInvitationCascade(invitationId) {
+async function deleteInvitationCascade(invitationId, options = {}) {
+  const { requireOwnerId = null, blockAdminArchived = false } = options;
+  let wasAdminArchived = false;
   await db.runTransaction(async (tx) => {
     const invRef = db.collection('invitations').doc(invitationId);
     const invSnap = await tx.get(invRef);
-    if (!invSnap.exists) return;
-    const currentSlug = invSnap.data()?.slug;
+    if (!invSnap.exists) {
+      if (requireOwnerId) {
+        throw Object.assign(new Error('Undangan tidak ditemukan atau tidak dapat diakses.'), { status: 404 });
+      }
+      return;
+    }
+    const invData = invSnap.data() || {};
+    if (requireOwnerId && invData.ownerId !== requireOwnerId) {
+      throw Object.assign(new Error('Undangan tidak ditemukan atau tidak dapat diakses.'), { status: 404 });
+    }
+    if (blockAdminArchived && invData.archivedByAdmin === true) {
+      throw Object.assign(
+        new Error('Undangan ini diarsipkan oleh administrator dan tidak dapat dihapus sendiri.'),
+        { status: 403 }
+      );
+    }
+    wasAdminArchived = invData.archivedByAdmin === true;
+    const currentSlug = invData.slug;
     let slugRef = null;
     let slugSnap = null;
     if (typeof currentSlug === 'string' && currentSlug) {
@@ -441,12 +465,17 @@ async function deleteInvitationCascade(invitationId) {
     }
     tx.delete(invRef);
   });
-  await Promise.all([
-    deleteByField('invitation_media', 'invitationId', invitationId),
-    deleteByField('guests', 'invitationId', invitationId),
-    deleteByField('rsvps', 'invitationId', invitationId),
-    deleteByField('wishes', 'invitationId', invitationId),
-  ]);
+  const collections = ['invitation_media', 'guests', 'rsvps', 'wishes'];
+  const settled = await Promise.allSettled(
+    collections.map((col) => deleteByField(col, 'invitationId', invitationId))
+  );
+  const failures = settled
+    .map((r, idx) => (r.status === 'rejected' ? { collection: collections[idx], error: r.reason?.message || String(r.reason) } : null))
+    .filter(Boolean);
+  if (failures.length > 0) {
+    console.error('ORPHAN_CLEANUP_INCOMPLETE', { invitationId, failures });
+  }
+  return { cleanupIncomplete: failures.length > 0, wasAdminArchived };
 }
 
 function buildPublicSummary(inv) {
@@ -469,7 +498,122 @@ function buildPublicSummary(inv) {
     .slice(0, 180);
 }
 
-// Auth middlewares
+// Admin registry & auth middlewares
+function isUnclaimedInitialAdmin(emailLower, hasAdminDoc, hasGrantDoc) {
+  if (!emailLower || hasAdminDoc || hasGrantDoc) return false;
+  return emailLower === BOOTSTRAP_ADMIN_EMAIL || INITIAL_ADMIN_EMAILS.has(emailLower);
+}
+
+async function resolveAdminStatus(decodedUser) {
+  if (!decodedUser || !decodedUser.uid || decodedUser.email_verified !== true) {
+    return false;
+  }
+  const uid = decodedUser.uid;
+  const email = typeof decodedUser.email === 'string' ? decodedUser.email.trim().toLowerCase() : '';
+  const userRef = db.collection('users').doc(uid);
+  const adminRef = db.collection('admins').doc(uid);
+  const grantRef = email ? db.collection('admin_grants').doc(email) : null;
+
+  const [userSnap, adminSnap, grantSnap] = await Promise.all([
+    userRef.get(),
+    adminRef.get(),
+    grantRef ? grantRef.get() : Promise.resolve(null),
+  ]);
+  if (!userSnap.exists || userSnap.data()?.isActive !== true) {
+    return false;
+  }
+  if (adminSnap.exists) {
+    return adminSnap.data()?.isActive === true;
+  }
+  if (!email || !grantRef) {
+    return false;
+  }
+  if (grantSnap?.exists) {
+    if (grantSnap.data()?.status !== 'pending') {
+      return false;
+    }
+  } else if (email !== BOOTSTRAP_ADMIN_EMAIL && !INITIAL_ADMIN_EMAILS.has(email)) {
+    return false;
+  }
+
+  return db.runTransaction(async (tx) => {
+    const [txUserSnap, txAdminSnap, txGrantSnap] = await Promise.all([
+      tx.get(userRef),
+      tx.get(adminRef),
+      tx.get(grantRef),
+    ]);
+    if (!txUserSnap.exists || txUserSnap.data()?.isActive !== true) {
+      return false;
+    }
+    if (txAdminSnap.exists) {
+      return txAdminSnap.data()?.isActive === true;
+    }
+    const now = FieldValue.serverTimestamp();
+    if (txGrantSnap.exists) {
+      const grantData = txGrantSnap.data() || {};
+      if (grantData.status === 'pending') {
+        tx.set(adminRef, {
+          uid,
+          email,
+          isActive: true,
+          grantedBy: grantData.grantedBy || 'admin_grant',
+          createdAt: now,
+          updatedAt: now,
+        });
+        tx.update(grantRef, {
+          status: 'claimed',
+          uid,
+          updatedAt: now,
+        });
+        tx.set(db.collection('admin_audit_logs').doc(), {
+          actorUid: uid,
+          actorEmail: email,
+          action: 'CLAIM_ADMIN_GRANT',
+          targetType: 'user',
+          targetId: uid,
+          targetEmail: email.slice(0, 320),
+          reason: 'Mengklaim izin administrator yang tertunda.',
+          detail: `Mengaktifkan hak administrator melalui grant untuk ${email}`.slice(0, 500),
+          createdAt: now,
+        });
+        return true;
+      }
+      return false;
+    }
+    if (email === BOOTSTRAP_ADMIN_EMAIL || INITIAL_ADMIN_EMAILS.has(email)) {
+      const grantedBy = email === BOOTSTRAP_ADMIN_EMAIL ? 'bootstrap' : 'env_grant';
+      tx.set(grantRef, {
+        email,
+        status: 'claimed',
+        uid,
+        grantedBy,
+        updatedAt: now,
+      });
+      tx.set(adminRef, {
+        uid,
+        email,
+        isActive: true,
+        grantedBy,
+        createdAt: now,
+        updatedAt: now,
+      });
+      tx.set(db.collection('admin_audit_logs').doc(), {
+        actorUid: uid,
+        actorEmail: email,
+        action: 'GRANT_ADMIN',
+        targetType: 'user',
+        targetId: uid,
+        targetEmail: email.slice(0, 320),
+        reason: email === BOOTSTRAP_ADMIN_EMAIL ? 'Inisialisasi administrator utama.' : 'Inisialisasi administrator dari konfigurasi awal server.',
+        detail: `Memberikan hak administrator (${grantedBy}) kepada ${email}`.slice(0, 500),
+        createdAt: now,
+      });
+      return true;
+    }
+    return false;
+  });
+}
+
 async function requireAuth(req, res, next) {
   try {
     const authHeader = req.headers.authorization || '';
@@ -492,15 +636,17 @@ async function requireAuth(req, res, next) {
   }
 }
 
-function requireAdmin(req, res, next) {
-  if (
-    !req.user ||
-    req.user.email !== ADMIN_EMAIL ||
-    req.user.email_verified !== true
-  ) {
-    return res.status(403).json({ error: 'Akses khusus administrator platform.' });
+async function requireAdmin(req, res, next) {
+  try {
+    const ok = await resolveAdminStatus(req.user);
+    if (!ok) {
+      return res.status(403).json({ error: 'Akses khusus administrator platform.' });
+    }
+    return next();
+  } catch (err) {
+    console.error('requireAdmin error:', err?.message || err);
+    return res.status(500).json({ error: 'Gagal memverifikasi hak akses administrator.' });
   }
-  return next();
 }
 
 const app = express();
@@ -513,7 +659,28 @@ app.use(express.json({ limit: '512kb' }));
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader(
+    'Content-Security-Policy',
+    "default-src 'self'; script-src 'self' https://apis.google.com https://accounts.google.com https://www.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' https: data: blob:; media-src 'self' https:; connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com wss://*.firebaseio.com https://apis.google.com https://accounts.google.com https://www.gstatic.com; frame-src 'self' https://*.firebaseapp.com https://accounts.google.com https://apis.google.com; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'"
+  );
   next();
+});
+
+// ========================
+// AUTH SESSION ENDPOINT
+// ========================
+
+app.get('/api/auth/session', requireAuth, async (req, res) => {
+  try {
+    if (!checkRateLimit(`auth-session:${req.user.uid}`, 120, 15 * 60 * 1000)) {
+      return res.status(429).json({ error: 'Terlalu banyak permintaan. Silakan coba beberapa saat lagi.' });
+    }
+    const isAdmin = await resolveAdminStatus(req.user);
+    return res.json({ ok: true, uid: req.user.uid, isAdmin });
+  } catch (err) {
+    console.error('GET /api/auth/session error:', err?.message || err);
+    return res.status(500).json({ error: 'Gagal memeriksa sesi pengguna.' });
+  }
 });
 
 // ========================
@@ -580,7 +747,7 @@ app.get('/api/public/invitations/:slug', async (req, res) => {
     if (!inv) {
       return res.status(404).json({ code: 'NOT_FOUND', error: 'Undangan tidak ditemukan.' });
     }
-    if (inv.status === 'archived') {
+    if (inv.status === 'archived' || inv.archivedByAdmin === true) {
       return res.status(410).json({ code: 'ARCHIVED', error: 'Undangan ini telah diarsipkan oleh penyelenggara.' });
     }
     if (inv.status === 'expired') {
@@ -697,7 +864,7 @@ app.post('/api/public/invitations/:slug/view', async (req, res) => {
       return res.json({ ok: true, deduped: true });
     }
     const inv = await resolveInvitationBySlug(slug);
-    if (!inv || inv.status !== 'published' || !(await isOwnerActive(inv.ownerId))) {
+    if (!inv || inv.status !== 'published' || inv.archivedByAdmin === true || !(await isOwnerActive(inv.ownerId))) {
       return res.status(404).json({ ok: false });
     }
     if (!checkRateLimit(`view:${ip}:${inv.id}`, 1, 10 * 60 * 1000)) {
@@ -725,7 +892,7 @@ app.post('/api/public/invitations/:slug/rsvp', async (req, res) => {
     }
 
     const inv = await resolveInvitationBySlug(slug);
-    if (!inv || inv.status !== 'published' || !(await isOwnerActive(inv.ownerId))) {
+    if (!inv || inv.status !== 'published' || inv.archivedByAdmin === true || !(await isOwnerActive(inv.ownerId))) {
       return res.status(404).json({ error: 'Undangan tidak aktif atau tidak ditemukan.' });
     }
     if (
@@ -817,7 +984,7 @@ app.post('/api/public/invitations/:slug/wishes', async (req, res) => {
     }
 
     const inv = await resolveInvitationBySlug(slug);
-    if (!inv || inv.status !== 'published' || !(await isOwnerActive(inv.ownerId))) {
+    if (!inv || inv.status !== 'published' || inv.archivedByAdmin === true || !(await isOwnerActive(inv.ownerId))) {
       return res.status(404).json({ error: 'Undangan tidak aktif atau tidak ditemukan.' });
     }
     if (
@@ -887,6 +1054,7 @@ app.get('/api/media/:mediaId', async (req, res) => {
     if (
       !invDoc.exists ||
       invDoc.data().status !== 'published' ||
+      invDoc.data().archivedByAdmin === true ||
       media.ownerId !== invDoc.data().ownerId ||
       !(await isOwnerActive(invDoc.data().ownerId))
     ) {
@@ -927,7 +1095,7 @@ app.get('/api/og/:slug', async (req, res) => {
     const slug = normalizeSlug(req.params.slug);
     if (!isValidSlug(slug)) return sendFallback();
     const inv = await resolveInvitationBySlug(slug);
-    if (!inv || inv.status !== 'published' || !inv.coverPhotoUrl || !(await isOwnerActive(inv.ownerId))) {
+    if (!inv || inv.status !== 'published' || inv.archivedByAdmin === true || !inv.coverPhotoUrl || !(await isOwnerActive(inv.ownerId))) {
       return sendFallback();
     }
 
@@ -1034,24 +1202,39 @@ const EVENT_FIELD_LIMITS = {
 };
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 
-const HTTPS_URL_RE = /^https:\/\/[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+(:[0-9]{1,5})?(\/.*)?$/;
-const GOOGLE_MAPS_RE = /^https:\/\/(((www\.)?google\.(com|co\.[a-z]{2}|com\.[a-z]{2}|[a-z]{2})\/maps(\/.*|\?.*)?)|(maps\.google\.(com|co\.[a-z]{2}|com\.[a-z]{2}|[a-z]{2})(\/.*|\?.*)?)|(maps\.app\.goo\.gl\/[A-Za-z0-9_-]+(\?.*)?)|(goo\.gl\/maps\/[A-Za-z0-9_-]+(\?.*)?))$/;
+const HTTPS_URL_RE = /^https:\/\/([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,63}([/?][A-Za-z0-9._~:/?#[\]@!$&*+,=%-]*)?$/;
+const GOOGLE_MAPS_RE = /^https:\/\/(((www\.)?google\.(com|co\.id|co\.uk|co\.jp|co\.in|co\.nz|co\.za|co\.kr|co\.th|com\.au|com\.sg|com\.my|com\.ph|com\.br|com\.mx|com\.tr|com\.tw|com\.hk|com\.vn|de|fr|es|it|nl|ca|pl|se|ch|at|be|dk|fi|no|pt|ie)\/maps([/?][A-Za-z0-9._~:/?#[\]@!$&*+,=%()-]*)?)|(maps\.google\.(com|co\.id|co\.uk|co\.jp|co\.in|co\.nz|co\.za|co\.kr|co\.th|com\.au|com\.sg|com\.my|com\.ph|com\.br|com\.mx|com\.tr|com\.tw|com\.hk|com\.vn|de|fr|es|it|nl|ca|pl|se|ch|at|be|dk|fi|no|pt|ie)((\/maps([/?][A-Za-z0-9._~:/?#[\]@!$&*+,=%()-]*)?)|(\/?([?][A-Za-z0-9._~:/?#[\]@!$&*+,=%()-]*)?)))|(maps\.app\.goo\.gl\/[A-Za-z0-9_-]+([?][A-Za-z0-9._~:/?#[\]@!$&*+,=%()-]*)?)|(goo\.gl\/maps\/[A-Za-z0-9_-]+([?][A-Za-z0-9._~:/?#[\]@!$&*+,=%()-]*)?))$/;
+const DOT_SEGMENT_RE = /(\/|%2f)(\.|%2e){1,2}(\/|%2f|[?#]|$)/i;
 
 function isHttpsUrl(val) {
   if (typeof val !== 'string' || val.length > 2048 || !HTTPS_URL_RE.test(val)) return false;
   try {
     const u = new URL(val);
-    return u.protocol === 'https:' && !u.username && !u.password;
+    return u.protocol === 'https:' && !u.username && !u.password && !u.port;
   } catch {
     return false;
   }
 }
 
 function isGoogleMapsUrl(val) {
-  if (typeof val !== 'string' || val.length > 500 || !GOOGLE_MAPS_RE.test(val)) return false;
+  if (typeof val !== 'string' || val.length > 500 || !GOOGLE_MAPS_RE.test(val) || DOT_SEGMENT_RE.test(val)) {
+    return false;
+  }
   try {
     const u = new URL(val);
-    return u.protocol === 'https:' && !u.username && !u.password && !u.port;
+    if (u.protocol !== 'https:' || u.username || u.password || u.port) return false;
+    let decodedPath = '';
+    try {
+      decodedPath = decodeURIComponent(u.pathname);
+    } catch {
+      return false;
+    }
+    const normPath = decodedPath.replace(/\/+/g, '/').toLowerCase();
+    const host = u.hostname.toLowerCase();
+    if (host === 'maps.app.goo.gl') return /^\/[a-z0-9_-]+$/i.test(normPath);
+    if (host === 'goo.gl') return /^\/maps\/[a-z0-9_-]+$/i.test(normPath);
+    if (host.startsWith('maps.google.')) return normPath === '/' || normPath === '/maps' || normPath.startsWith('/maps/');
+    return normPath === '/maps' || normPath.startsWith('/maps/');
   } catch {
     return false;
   }
@@ -1243,6 +1426,8 @@ app.post('/api/invitations', requireAuth, async (req, res) => {
         settings: sanitizeSettings(req.body?.settings),
         coverPhotoUrl,
         viewsCount: 0,
+        archivedByAdmin: false,
+        archivedReason: '',
         publishedAt: status === 'published' ? now : null,
         createdAt: now,
         updatedAt: now,
@@ -1299,7 +1484,7 @@ app.post('/api/invitations/:id/media', requireAuth, async (req, res) => {
       const [userSnap, invSnap, mediaSnap] = await Promise.all([
         tx.get(db.collection('users').doc(uid)),
         tx.get(db.collection('invitations').doc(invitationId)),
-        tx.get(db.collection('invitation_media').where('invitationId', '==', invitationId)),
+        tx.get(db.collection('invitation_media').where('invitationId', '==', invitationId).select('kind')),
       ]);
 
       if (!userSnap.exists || userSnap.data()?.isActive !== true) {
@@ -1307,6 +1492,13 @@ app.post('/api/invitations/:id/media', requireAuth, async (req, res) => {
       }
       if (!invSnap.exists || invSnap.data()?.ownerId !== uid) {
         throw Object.assign(new Error('Undangan tidak ditemukan atau tidak dapat diakses.'), { status: 404 });
+      }
+      const invData = invSnap.data() || {};
+      if (invData.archivedByAdmin === true) {
+        throw Object.assign(new Error('Undangan ini diarsipkan oleh administrator dan tidak dapat diubah.'), { status: 403 });
+      }
+      if (invData.status === 'archived' || invData.status === 'expired') {
+        throw Object.assign(new Error('Undangan yang sudah diarsipkan atau kedaluwarsa tidak dapat diubah.'), { status: 403 });
       }
       if (mediaSnap.size >= 20) {
         throw Object.assign(new Error('Batas maksimal 20 foto per undangan telah tercapai.'), { status: 403 });
@@ -1389,7 +1581,7 @@ app.post('/api/invitations/:id/guests', requireAuth, async (req, res) => {
       const [userSnap, invSnap, existingGuestsSnap] = await Promise.all([
         tx.get(db.collection('users').doc(uid)),
         tx.get(db.collection('invitations').doc(invitationId)),
-        tx.get(db.collection('guests').where('invitationId', '==', invitationId)),
+        tx.get(db.collection('guests').where('invitationId', '==', invitationId).select('guestCode')),
       ]);
 
       if (!userSnap.exists || userSnap.data()?.isActive !== true) {
@@ -1397,6 +1589,13 @@ app.post('/api/invitations/:id/guests', requireAuth, async (req, res) => {
       }
       if (!invSnap.exists || invSnap.data()?.ownerId !== uid) {
         throw Object.assign(new Error('Undangan tidak ditemukan atau tidak dapat diakses.'), { status: 404 });
+      }
+      const invData = invSnap.data() || {};
+      if (invData.archivedByAdmin === true) {
+        throw Object.assign(new Error('Undangan ini diarsipkan oleh administrator dan tidak dapat diubah.'), { status: 403 });
+      }
+      if (invData.status === 'archived' || invData.status === 'expired') {
+        throw Object.assign(new Error('Undangan yang sudah diarsipkan atau kedaluwarsa tidak dapat diubah.'), { status: 403 });
       }
       if (existingGuestsSnap.size + cleanGuests.length > 500) {
         throw Object.assign(new Error('Batas maksimal 500 tamu per undangan telah tercapai.'), { status: 403 });
@@ -1472,8 +1671,15 @@ app.post('/api/slugs/claim', requireAuth, async (req, res) => {
       if (!invSnap.exists || invSnap.data()?.ownerId !== req.user.uid) {
         throw Object.assign(new Error('Undangan tidak ditemukan atau tidak dapat diakses.'), { status: 404 });
       }
+      const invData = invSnap.data() || {};
+      if (invData.archivedByAdmin === true) {
+        throw Object.assign(new Error('Undangan ini diarsipkan oleh administrator dan tidak dapat diubah.'), { status: 403 });
+      }
+      if (invData.status === 'archived' || invData.status === 'expired') {
+        throw Object.assign(new Error('Undangan yang sudah diarsipkan atau kedaluwarsa tidak dapat diubah.'), { status: 403 });
+      }
 
-      const currentSlug = String(invSnap.data()?.slug || '');
+      const currentSlug = String(invData.slug || '');
       let prevSnap = null;
       let prevRef = null;
       if (currentSlug && currentSlug !== slug) {
@@ -1520,71 +1726,124 @@ app.post('/api/slugs/claim', requireAuth, async (req, res) => {
 
 app.delete('/api/invitations/:id/cascade', requireAuth, async (req, res) => {
   try {
+    if (!checkRateLimit(`inv-delete:${req.user.uid}`, 30, 15 * 60 * 1000)) {
+      return res.status(429).json({ error: 'Terlalu sering menghapus undangan. Mohon tunggu sebentar.' });
+    }
     const id = asString(req.params.id, 128);
     if (!/^[a-zA-Z0-9_-]{1,128}$/.test(id)) {
       return res.status(400).json({ error: 'ID undangan tidak valid.' });
     }
 
-    const [userSnap, invSnap] = await Promise.all([
-      db.collection('users').doc(req.user.uid).get(),
-      db.collection('invitations').doc(id).get(),
-    ]);
+    const userSnap = await db.collection('users').doc(req.user.uid).get();
     if (!userSnap.exists || userSnap.data()?.isActive !== true) {
       return res.status(403).json({ error: 'Profil akun belum aktif atau sedang dinonaktifkan.' });
     }
-    if (!invSnap.exists || invSnap.data()?.ownerId !== req.user.uid) {
-      return res.status(404).json({ error: 'Undangan tidak ditemukan atau tidak dapat diakses.' });
-    }
 
-    await deleteInvitationCascade(id);
-    return res.json({ ok: true });
+    const { cleanupIncomplete } = await deleteInvitationCascade(id, {
+      requireOwnerId: req.user.uid,
+      blockAdminArchived: true,
+    });
+    return res.json({ ok: true, cleanupIncomplete });
   } catch (err) {
-    console.error('DELETE cascade error:', err);
-    return res.status(500).json({ error: 'Gagal menghapus undangan beserta datanya.' });
+    const status = typeof err?.status === 'number' && err.status >= 400 && err.status < 500 ? err.status : 500;
+    console.error('DELETE cascade error:', err?.message || err);
+    return res.status(status).json({ error: status < 500 ? err.message : 'Gagal menghapus undangan beserta datanya.' });
   }
 });
 
 app.delete('/api/account', requireAuth, async (req, res) => {
   try {
+    if (!checkRateLimit(`account-delete:${req.user.uid}`, 5, 15 * 60 * 1000)) {
+      return res.status(429).json({ error: 'Terlalu banyak percobaan penghapusan akun. Mohon tunggu sebentar.' });
+    }
     const uid = req.user.uid;
+    const email = typeof req.user.email === 'string' ? req.user.email.trim().toLowerCase() : '';
     const userRef = db.collection('users').doc(uid);
+    const adminRef = db.collection('admins').doc(uid);
+    const grantRef = email ? db.collection('admin_grants').doc(email) : null;
 
     await db.runTransaction(async (tx) => {
-      const uSnap = await tx.get(userRef);
+      const [uSnap, aSnap, gSnap, invTxSnap] = await Promise.all([
+        tx.get(userRef),
+        tx.get(adminRef),
+        grantRef ? tx.get(grantRef) : Promise.resolve(null),
+        tx.get(db.collection('invitations').where('ownerId', '==', uid).select('archivedByAdmin')),
+      ]);
       if (!uSnap.exists || uSnap.data()?.isActive !== true) {
         throw Object.assign(
           new Error('Akun tidak aktif tidak dapat dihapus secara mandiri. Hubungi administrator platform.'),
           { status: 403 }
         );
       }
+      const isCurrentlyAdmin =
+        (aSnap.exists && aSnap.data()?.isActive === true) ||
+        isUnclaimedInitialAdmin(email, aSnap.exists, Boolean(gSnap?.exists));
+      if (isCurrentlyAdmin) {
+        throw Object.assign(
+          new Error('Akun administrator aktif tidak dapat dihapus sendiri. Cabut hak administrator terlebih dahulu.'),
+          { status: 403 }
+        );
+      }
+      if (invTxSnap.docs.some((d) => d.data()?.archivedByAdmin === true)) {
+        throw Object.assign(
+          new Error('Akun tidak dapat dihapus saat masih memiliki undangan yang diarsipkan oleh administrator. Hubungi administrator platform.'),
+          { status: 403 }
+        );
+      }
+      // Never delete admins/{uid} so revoked tombstones persist across account re-creation
       tx.update(userRef, {
         isActive: false,
         updatedAt: FieldValue.serverTimestamp(),
       });
     });
 
-    const invSnap = await db.collection('invitations').where('ownerId', '==', uid).get();
+    const invSnap = await db.collection('invitations').where('ownerId', '==', uid).select('archivedByAdmin').get();
+    let cleanupIncomplete = false;
     for (const d of invSnap.docs) {
-      await deleteInvitationCascade(d.id);
+      try {
+        const r = await deleteInvitationCascade(d.id, {
+          requireOwnerId: uid,
+          blockAdminArchived: true,
+        });
+        if (r.cleanupIncomplete) cleanupIncomplete = true;
+      } catch (cascadeErr) {
+        if (cascadeErr?.status === 403) {
+          return res.status(409).json({
+            error: 'Salah satu undangan Anda baru saja diarsipkan oleh administrator. Hubungi administrator platform.',
+          });
+        }
+        throw cascadeErr;
+      }
     }
-    await Promise.all([
-      deleteByField('slugs', 'ownerId', uid),
-      deleteByField('invitation_media', 'ownerId', uid),
-      deleteByField('guests', 'ownerId', uid),
-      deleteByField('rsvps', 'ownerId', uid),
-      deleteByField('wishes', 'ownerId', uid),
-    ]);
+    const residualCols = ['slugs', 'invitation_media', 'guests', 'rsvps', 'wishes'];
+    const settledResidual = await Promise.allSettled(
+      residualCols.map((col) => deleteByField(col, 'ownerId', uid))
+    );
+    const residualFailures = settledResidual
+      .map((r, idx) => (r.status === 'rejected' ? { collection: residualCols[idx], error: r.reason?.message || String(r.reason) } : null))
+      .filter(Boolean);
+    if (residualFailures.length > 0) {
+      cleanupIncomplete = true;
+      console.error('ACCOUNT_RESIDUAL_CLEANUP_INCOMPLETE', { uid, failures: residualFailures });
+    }
     await userRef.delete();
 
+    let authRevoked = false;
     let authDeleted = false;
+    try {
+      await adminAuth.revokeRefreshTokens(uid);
+      authRevoked = true;
+    } catch (revErr) {
+      console.error('adminAuth.revokeRefreshTokens failed:', { uid, error: revErr?.message || revErr });
+    }
     try {
       await adminAuth.deleteUser(uid);
       authDeleted = true;
     } catch (authErr) {
-      console.warn('adminAuth.deleteUser skipped/failed:', authErr?.message || authErr);
+      console.error('adminAuth.deleteUser failed:', { uid, error: authErr?.message || authErr });
     }
 
-    return res.json({ ok: true, authDeleted });
+    return res.json({ ok: true, authRevoked, authDeleted, cleanupIncomplete });
   } catch (err) {
     const status = typeof err?.status === 'number' && err.status >= 400 && err.status < 500 ? err.status : 500;
     console.error('DELETE /api/account error:', err?.message || err);
@@ -1598,33 +1857,104 @@ app.delete('/api/account', requireAuth, async (req, res) => {
 // ADMIN API
 // ========================
 
-app.get('/api/admin/overview', requireAuth, requireAdmin, async (_req, res) => {
+async function fetchOwnerMapByIds(ownerIds) {
+  const uniqueIds = Array.from(
+    new Set(
+      ownerIds.filter((uid) => typeof uid === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(uid))
+    )
+  );
+  const userMap = new Map();
+  for (let i = 0; i < uniqueIds.length; i += 100) {
+    const chunk = uniqueIds.slice(i, i + 100);
+    const refs = chunk.map((uid) => db.collection('users').doc(uid));
+    const snaps = await db.getAll(...refs);
+    for (const s of snaps) {
+      if (s.exists) {
+        const u = s.data() || {};
+        userMap.set(s.id, { name: u.name || 'Pengguna', email: u.email || '' });
+      }
+    }
+  }
+  return userMap;
+}
+
+app.get('/api/admin/overview', requireAuth, requireAdmin, async (req, res) => {
   try {
+    if (!checkRateLimit(`admin-read:${req.user.uid}`, 120, 15 * 60 * 1000)) {
+      return res.status(429).json({ error: 'Terlalu banyak permintaan. Mohon tunggu sebentar.' });
+    }
     await Promise.all([ensureDefaultTemplates(), ensurePlatformSettings()]);
-    const [usersSnap, invSnap, rsvpsCountSnap, wishesCountSnap, logsSnap] = await Promise.all([
+    const [usersSnap, adminsSnap, grantsSnap, invSnap, rsvpsCountSnap, wishesCountSnap, logsSnap] = await Promise.all([
       db.collection('users').select('name', 'email', 'photoURL', 'organization', 'isActive', 'createdAt').get(),
-      db.collection('invitations').select('ownerId', 'status', 'viewsCount').get(),
+      db.collection('admins').get(),
+      db.collection('admin_grants').select('status').get(),
+      db.collection('invitations').select('ownerId', 'title', 'category', 'slug', 'status', 'viewsCount', 'archivedByAdmin', 'archivedReason', 'previousStatus', 'publishedAt', 'createdAt', 'updatedAt').get(),
       db.collection('rsvps').count().get(),
       db.collection('wishes').count().get(),
-      db.collection('admin_audit_logs').orderBy('createdAt', 'desc').limit(50).get(),
+      db.collection('admin_audit_logs').orderBy('createdAt', 'desc').limit(51).get(),
     ]);
+
+    const activeAdminUids = new Set();
+    const allAdminDocUids = new Set();
+    for (const d of adminsSnap.docs) {
+      allAdminDocUids.add(d.id);
+      if (d.data()?.isActive === true) activeAdminUids.add(d.id);
+    }
+    const allGrantEmails = new Set(grantsSnap.docs.map((d) => d.id.toLowerCase()));
+
+    const userMap = new Map();
+    for (const doc of usersSnap.docs) {
+      const u = doc.data();
+      userMap.set(doc.id, {
+        name: u.name || 'Pengguna',
+        email: u.email || '',
+      });
+    }
 
     const invCountByUser = {};
     const statusCounts = { draft: 0, published: 0, archived: 0, expired: 0 };
     let totalViews = 0;
 
-    for (const doc of invSnap.docs) {
-      const d = doc.data();
-      const owner = d.ownerId || 'unknown';
-      invCountByUser[owner] = (invCountByUser[owner] || 0) + 1;
-      const st = d.status || 'draft';
-      if (st in statusCounts) statusCounts[st] += 1;
-      totalViews += Number(d.viewsCount) || 0;
-    }
+    const allInvitations = invSnap.docs
+      .map((doc) => {
+        const d = doc.data();
+        const owner = d.ownerId || 'unknown';
+        invCountByUser[owner] = (invCountByUser[owner] || 0) + 1;
+        const st = d.status || 'draft';
+        if (st in statusCounts) statusCounts[st] += 1;
+        const viewsCount = Number(d.viewsCount) || 0;
+        totalViews += viewsCount;
+        const ownerInfo = userMap.get(owner);
+        return {
+          id: doc.id,
+          title: d.title || '(Tanpa Judul)',
+          ownerId: owner,
+          ownerName: ownerInfo?.name || 'Pengguna',
+          ownerEmail: ownerInfo?.email || '',
+          category: d.category || 'custom',
+          slug: d.slug || '',
+          status: st,
+          previousStatus: typeof d.previousStatus === 'string' ? d.previousStatus : '',
+          archivedByAdmin: Boolean(d.archivedByAdmin),
+          archivedReason: typeof d.archivedReason === 'string' ? d.archivedReason : '',
+          viewsCount,
+          publishedAt: toIso(d.publishedAt),
+          createdAt: toIso(d.createdAt),
+          updatedAt: toIso(d.updatedAt),
+        };
+      })
+      .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+
+    const invitations = allInvitations.slice(0, 100);
+    const invitationsHasMore = allInvitations.length > 100;
 
     const users = usersSnap.docs
       .map((doc) => {
         const u = doc.data();
+        const emailLower = String(u.email || '').trim().toLowerCase();
+        const isUserAdmin =
+          activeAdminUids.has(doc.id) ||
+          isUnclaimedInitialAdmin(emailLower, allAdminDocUids.has(doc.id), allGrantEmails.has(emailLower));
         return {
           uid: doc.id,
           name: u.name || 'Pengguna',
@@ -1632,13 +1962,16 @@ app.get('/api/admin/overview', requireAuth, requireAdmin, async (_req, res) => {
           photoURL: u.photoURL || '',
           organization: u.organization || '',
           isActive: u.isActive !== false,
+          isAdmin: isUserAdmin,
           invitationsCount: invCountByUser[doc.id] || 0,
           createdAt: toIso(u.createdAt),
         };
       })
       .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
 
-    const auditLogs = logsSnap.docs.map((doc) => ({
+    const auditLogsHasMore = logsSnap.size > 50;
+    const logDocs = logsSnap.docs.slice(0, 50);
+    const auditLogs = logDocs.map((doc) => ({
       id: doc.id,
       ...doc.data(),
       createdAt: toIso(doc.data().createdAt),
@@ -1655,7 +1988,14 @@ app.get('/api/admin/overview', requireAuth, requireAdmin, async (_req, res) => {
         totalWishes: wishesCountSnap.data().count || 0,
       },
       users,
+      invitations,
+      invitationsTotal: allInvitations.length,
+      invitationsHasMore,
+      invitationsNextCursor: invitationsHasMore ? (invitations[invitations.length - 1]?.id || null) : null,
+      invitationsNextOffset: invitationsHasMore ? 100 : null,
       auditLogs,
+      auditLogsHasMore,
+      auditLogsNextCursor: auditLogsHasMore ? (logDocs[logDocs.length - 1]?.id || null) : null,
     });
   } catch (err) {
     console.error('GET /api/admin/overview error:', err);
@@ -1663,8 +2003,263 @@ app.get('/api/admin/overview', requireAuth, requireAdmin, async (_req, res) => {
   }
 });
 
+app.get('/api/admin/invitations', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    if (!checkRateLimit(`admin-read:${req.user.uid}`, 120, 15 * 60 * 1000)) {
+      return res.status(429).json({ error: 'Terlalu banyak permintaan. Mohon tunggu sebentar.' });
+    }
+    const rawOffset = Number(req.query.offset ?? 0);
+    const rawLimit = Number(req.query.limit ?? 100);
+    const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0;
+    const limit = Number.isFinite(rawLimit) && rawLimit >= 1 ? Math.min(200, Math.floor(rawLimit)) : 100;
+    const afterId = asString(req.query.afterId, 128);
+    const statusFilter = asString(req.query.status, 32).toLowerCase();
+    const q = asString(req.query.q, 120).toLowerCase();
+
+    const validStatuses = new Set(['draft', 'published', 'archived', 'expired']);
+    if (statusFilter && statusFilter !== 'all' && !validStatuses.has(statusFilter)) {
+      return res.status(400).json({ error: 'Filter status tidak valid.' });
+    }
+    if (afterId && !/^[a-zA-Z0-9_-]{1,128}$/.test(afterId)) {
+      return res.status(400).json({ error: 'Cursor undangan tidak valid.' });
+    }
+
+    const selectFields = [
+      'ownerId', 'title', 'category', 'slug', 'status', 'viewsCount',
+      'archivedByAdmin', 'archivedReason', 'previousStatus', 'publishedAt', 'createdAt', 'updatedAt',
+    ];
+    const formatInvRow = (doc, userMap) => {
+      const d = doc.data() || {};
+      const owner = d.ownerId || 'unknown';
+      const ownerInfo = userMap.get(owner);
+      return {
+        id: doc.id,
+        title: d.title || '(Tanpa Judul)',
+        ownerId: owner,
+        ownerName: ownerInfo?.name || 'Pengguna',
+        ownerEmail: ownerInfo?.email || '',
+        category: d.category || 'custom',
+        slug: d.slug || '',
+        status: d.status || 'draft',
+        previousStatus: typeof d.previousStatus === 'string' ? d.previousStatus : '',
+        archivedByAdmin: Boolean(d.archivedByAdmin),
+        archivedReason: typeof d.archivedReason === 'string' ? d.archivedReason : '',
+        viewsCount: Number(d.viewsCount) || 0,
+        publishedAt: toIso(d.publishedAt),
+        createdAt: toIso(d.createdAt),
+        updatedAt: toIso(d.updatedAt),
+      };
+    };
+
+    // Fast path: cursor-based pagination without status/search filters
+    if (!q && (!statusFilter || statusFilter === 'all') && (!offset || afterId)) {
+      let query = db.collection('invitations').orderBy('updatedAt', 'desc').select(...selectFields);
+      if (afterId) {
+        const cursorSnap = await db.collection('invitations').doc(afterId).get();
+        if (!cursorSnap.exists) {
+          const totalSnap = await db.collection('invitations').count().get();
+          return res.json({
+            invitations: [],
+            total: totalSnap.data().count || 0,
+            hasMore: false,
+            nextCursor: null,
+            nextOffset: null,
+          });
+        }
+        query = query.startAfter(cursorSnap);
+      }
+      const [pageSnap, totalSnap] = await Promise.all([
+        query.limit(limit + 1).get(),
+        db.collection('invitations').count().get(),
+      ]);
+      const hasMore = pageSnap.size > limit;
+      const docs = pageSnap.docs.slice(0, limit);
+      const userMap = await fetchOwnerMapByIds(docs.map((d) => String(d.data()?.ownerId || '')));
+      return res.json({
+        invitations: docs.map((d) => formatInvRow(d, userMap)),
+        total: totalSnap.data().count || 0,
+        hasMore,
+        nextCursor: hasMore ? (docs[docs.length - 1]?.id || null) : null,
+        nextOffset: null,
+      });
+    }
+
+    // Filtered path: scoped owner lookup via db.getAll()
+    const baseQuery = statusFilter && statusFilter !== 'all'
+      ? db.collection('invitations').where('status', '==', statusFilter).select(...selectFields)
+      : db.collection('invitations').select(...selectFields);
+    const invSnap = await baseQuery.get();
+
+    if (!q) {
+      const sortedDocs = [...invSnap.docs].sort((a, b) => {
+        const ta = toIso(a.data()?.updatedAt) || toIso(a.data()?.createdAt) || '';
+        const tb = toIso(b.data()?.updatedAt) || toIso(b.data()?.createdAt) || '';
+        return tb.localeCompare(ta);
+      });
+      const pageDocs = sortedDocs.slice(offset, offset + limit);
+      const userMap = await fetchOwnerMapByIds(pageDocs.map((d) => String(d.data()?.ownerId || '')));
+      const hasMore = offset + pageDocs.length < sortedDocs.length;
+      return res.json({
+        invitations: pageDocs.map((d) => formatInvRow(d, userMap)),
+        total: sortedDocs.length,
+        hasMore,
+        nextCursor: null,
+        nextOffset: hasMore ? offset + pageDocs.length : null,
+      });
+    }
+
+    const userMap = await fetchOwnerMapByIds(invSnap.docs.map((d) => String(d.data()?.ownerId || '')));
+    const filtered = invSnap.docs
+      .map((d) => formatInvRow(d, userMap))
+      .filter((inv) => (
+        inv.title.toLowerCase().includes(q) ||
+        inv.slug.toLowerCase().includes(q) ||
+        inv.ownerName.toLowerCase().includes(q) ||
+        inv.ownerEmail.toLowerCase().includes(q) ||
+        inv.category.toLowerCase().includes(q)
+      ))
+      .sort((a, b) => (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || ''));
+
+    const page = filtered.slice(offset, offset + limit);
+    const hasMore = offset + page.length < filtered.length;
+    return res.json({
+      invitations: page,
+      total: filtered.length,
+      hasMore,
+      nextCursor: null,
+      nextOffset: hasMore ? offset + page.length : null,
+    });
+  } catch (err) {
+    console.error('GET /api/admin/invitations error:', err);
+    return res.status(500).json({ error: 'Gagal memuat daftar undangan.' });
+  }
+});
+
+app.get('/api/admin/audit-logs', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    if (!checkRateLimit(`admin-read:${req.user.uid}`, 120, 15 * 60 * 1000)) {
+      return res.status(429).json({ error: 'Terlalu banyak permintaan. Mohon tunggu sebentar.' });
+    }
+    const rawLimit = Number(req.query.limit ?? 50);
+    const limit = Number.isFinite(rawLimit) && rawLimit >= 1 ? Math.min(100, Math.floor(rawLimit)) : 50;
+    const afterId = asString(req.query.afterId, 128);
+
+    let query = db.collection('admin_audit_logs').orderBy('createdAt', 'desc');
+    if (afterId) {
+      if (!/^[a-zA-Z0-9_-]{1,128}$/.test(afterId)) {
+        return res.status(400).json({ error: 'Cursor log tidak valid.' });
+      }
+      const cursorSnap = await db.collection('admin_audit_logs').doc(afterId).get();
+      if (!cursorSnap.exists) {
+        return res.json({ auditLogs: [], hasMore: false, nextCursor: null });
+      }
+      query = query.startAfter(cursorSnap);
+    }
+
+    const snap = await query.limit(limit + 1).get();
+    const hasMore = snap.size > limit;
+    const docs = snap.docs.slice(0, limit);
+    return res.json({
+      auditLogs: docs.map((d) => ({
+        id: d.id,
+        ...d.data(),
+        createdAt: toIso(d.data().createdAt),
+      })),
+      hasMore,
+      nextCursor: hasMore ? (docs[docs.length - 1]?.id || null) : null,
+    });
+  } catch (err) {
+    console.error('GET /api/admin/audit-logs error:', err);
+    return res.status(500).json({ error: 'Gagal memuat log aktivitas.' });
+  }
+});
+
+app.post('/api/admin/users/:uid/admin', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    if (!checkRateLimit(`admin-role:${req.user.uid}`, 30, 15 * 60 * 1000)) {
+      return res.status(429).json({ error: 'Terlalu banyak perubahan hak akses. Mohon tunggu sebentar.' });
+    }
+    const targetUid = asString(req.params.uid, 128);
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(targetUid)) {
+      return res.status(400).json({ error: 'UID pengguna tidak valid.' });
+    }
+    if (typeof req.body?.isAdmin !== 'boolean') {
+      return res.status(400).json({ error: 'Field isAdmin harus berupa boolean.' });
+    }
+    const grantAdmin = req.body.isAdmin;
+    const reason = asString(req.body?.reason, 300);
+    if (reason.length < 5) {
+      return res.status(400).json({ error: 'Alasan wajib diisi (minimal 5 karakter).' });
+    }
+    if (targetUid === req.user.uid && !grantAdmin) {
+      return res.status(400).json({ error: 'Administrator tidak dapat mencabut hak akses akun sendiri.' });
+    }
+
+    await db.runTransaction(async (tx) => {
+      const userRef = db.collection('users').doc(targetUid);
+      const adminRef = db.collection('admins').doc(targetUid);
+      const [userSnap, adminSnap] = await Promise.all([tx.get(userRef), tx.get(adminRef)]);
+      if (!userSnap.exists) {
+        throw Object.assign(new Error('Pengguna tidak ditemukan.'), { status: 404 });
+      }
+      if (grantAdmin && userSnap.data()?.isActive !== true) {
+        throw Object.assign(new Error('Tidak dapat memberikan hak admin kepada akun yang sedang dinonaktifkan.'), { status: 400 });
+      }
+      const targetEmail = String(userSnap.data()?.email || '').trim().toLowerCase();
+      if (!targetEmail) {
+        throw Object.assign(new Error('Email pengguna tidak ditemukan.'), { status: 400 });
+      }
+      const grantRef = db.collection('admin_grants').doc(targetEmail);
+      const now = FieldValue.serverTimestamp();
+      tx.set(
+        adminRef,
+        {
+          uid: targetUid,
+          email: targetEmail,
+          isActive: grantAdmin,
+          grantedBy: grantAdmin ? req.user.uid : (adminSnap.exists ? (adminSnap.data()?.grantedBy || req.user.uid) : req.user.uid),
+          createdAt: adminSnap.exists ? (adminSnap.data()?.createdAt || now) : now,
+          updatedAt: now,
+        },
+        { merge: true }
+      );
+      tx.set(
+        grantRef,
+        {
+          email: targetEmail,
+          status: grantAdmin ? 'claimed' : 'revoked',
+          uid: targetUid,
+          ...(grantAdmin ? { grantedBy: req.user.uid } : {}),
+          updatedAt: now,
+        },
+        { merge: true }
+      );
+      tx.set(db.collection('admin_audit_logs').doc(), {
+        actorUid: req.user.uid,
+        actorEmail: req.user.email,
+        action: grantAdmin ? 'GRANT_ADMIN' : 'REVOKE_ADMIN',
+        targetType: 'user',
+        targetId: targetUid,
+        targetEmail: targetEmail.slice(0, 320),
+        reason,
+        detail: `${grantAdmin ? 'Memberikan' : 'Mencabut'} hak administrator untuk ${targetEmail}`.slice(0, 500),
+        createdAt: now,
+      });
+    });
+
+    return res.json({ ok: true, uid: targetUid, isAdmin: grantAdmin });
+  } catch (err) {
+    const status = typeof err?.status === 'number' && err.status >= 400 && err.status < 500 ? err.status : 500;
+    console.error('POST /api/admin/users/:uid/admin error:', err?.message || err);
+    return res.status(status).json({ error: status < 500 ? err.message : 'Gagal memperbarui hak administrator.' });
+  }
+});
+
 app.post('/api/admin/users/:uid/status', requireAuth, requireAdmin, async (req, res) => {
   try {
+    if (!checkRateLimit(`admin-user-status:${req.user.uid}`, 30, 15 * 60 * 1000)) {
+      return res.status(429).json({ error: 'Terlalu banyak perubahan status pengguna. Mohon tunggu sebentar.' });
+    }
     const targetUid = asString(req.params.uid, 128);
     if (typeof req.body?.isActive !== 'boolean') {
       return res.status(400).json({ error: 'Field isActive harus berupa boolean.' });
@@ -1675,41 +2270,90 @@ app.post('/api/admin/users/:uid/status', requireAuth, requireAdmin, async (req, 
     if (!/^[a-zA-Z0-9_-]{1,128}$/.test(targetUid)) {
       return res.status(400).json({ error: 'UID pengguna tidak valid.' });
     }
+    if (!isActive && reason.length < 5) {
+      return res.status(400).json({ error: 'Alasan penonaktifan wajib diisi (minimal 5 karakter).' });
+    }
     if (targetUid === req.user.uid) {
       return res.status(400).json({ error: 'Administrator tidak dapat menonaktifkan akun sendiri.' });
     }
 
-    const userRef = db.collection('users').doc(targetUid);
-    const userSnap = await userRef.get();
-    if (!userSnap.exists) {
-      return res.status(404).json({ error: 'Pengguna tidak ditemukan.' });
-    }
-
-    const batch = db.batch();
-    const now = FieldValue.serverTimestamp();
-    batch.update(userRef, {
-      isActive,
-      updatedAt: now,
+    let targetEmail = '';
+    await db.runTransaction(async (tx) => {
+      const userRef = db.collection('users').doc(targetUid);
+      const adminRef = db.collection('admins').doc(targetUid);
+      const [userSnap, adminSnap] = await Promise.all([tx.get(userRef), tx.get(adminRef)]);
+      if (!userSnap.exists) {
+        throw Object.assign(new Error('Pengguna tidak ditemukan.'), { status: 404 });
+      }
+      targetEmail = String(userSnap.data()?.email || '');
+      const emailLower = targetEmail.trim().toLowerCase();
+      const grantSnap = emailLower ? await tx.get(db.collection('admin_grants').doc(emailLower)) : null;
+      const targetIsAdmin =
+        (adminSnap.exists && adminSnap.data()?.isActive === true) ||
+        isUnclaimedInitialAdmin(emailLower, adminSnap.exists, Boolean(grantSnap?.exists));
+      if (!isActive && targetIsAdmin) {
+        throw Object.assign(
+          new Error('Akun administrator aktif tidak dapat dinonaktifkan. Cabut hak admin terlebih dahulu.'),
+          { status: 400 }
+        );
+      }
+      const now = FieldValue.serverTimestamp();
+      tx.update(userRef, {
+        isActive,
+        updatedAt: now,
+      });
+      tx.set(db.collection('admin_audit_logs').doc(), {
+        actorUid: req.user.uid,
+        actorEmail: req.user.email,
+        action: isActive ? 'ACTIVATE_USER' : 'DEACTIVATE_USER',
+        targetType: 'user',
+        targetId: targetUid,
+        targetEmail: targetEmail.slice(0, 320),
+        reason,
+        detail: `${isActive ? 'Mengaktifkan' : 'Menonaktifkan'} akun ${targetEmail || targetUid}`.slice(0, 500),
+        createdAt: now,
+      });
     });
-    batch.set(db.collection('admin_audit_logs').doc(), {
-      actorEmail: req.user.email,
-      action: isActive ? 'ACTIVATE_USER' : 'DEACTIVATE_USER',
-      targetType: 'user',
-      targetId: targetUid,
-      detail: `${isActive ? 'Mengaktifkan' : 'Menonaktifkan'} akun ${userSnap.data()?.email || targetUid}${reason ? ` — ${reason}` : ''}`.slice(0, 500),
-      createdAt: now,
-    });
-    await batch.commit();
 
+    let archivedInvitationsCount = 0;
+    let invitationsArchiveOk = true;
     if (!isActive) {
-      const userInvSnap = await db.collection('invitations').where('ownerId', '==', targetUid).get();
-      const publishedDocs = userInvSnap.docs.filter((d) => d.data()?.status === 'published');
-      for (let i = 0; i < publishedDocs.length; i += 400) {
-        const invBatch = db.batch();
-        for (const d of publishedDocs.slice(i, i + 400)) {
-          invBatch.update(d.ref, { status: 'archived', updatedAt: FieldValue.serverTimestamp() });
+      try {
+        const invQuerySnap = await db.collection('invitations').where('ownerId', '==', targetUid).select('status').get();
+        const publishedDocs = invQuerySnap.docs.filter((d) => d.data()?.status === 'published');
+        for (let i = 0; i < publishedDocs.length; i += 100) {
+          const chunk = publishedDocs.slice(i, i + 100);
+          const chunkIds = chunk.map((d) => d.id);
+          const chunkNow = FieldValue.serverTimestamp();
+          const invBatch = db.batch();
+          for (const d of chunk) {
+            invBatch.update(d.ref, {
+              status: 'archived',
+              previousStatus: 'published',
+              archivedByAdmin: true,
+              archivedReason: reason,
+              updatedAt: chunkNow,
+            });
+          }
+          invBatch.set(db.collection('admin_audit_logs').doc(), {
+            actorUid: req.user.uid,
+            actorEmail: req.user.email,
+            action: 'DEACTIVATE_ARCHIVE_INVITATIONS',
+            targetType: 'user',
+            targetId: targetUid,
+            targetEmail: targetEmail.slice(0, 320),
+            archivedInvitationIds: chunkIds,
+            archivedInvitationsCount: chunkIds.length,
+            reason,
+            detail: `Mengarsipkan ${chunkIds.length} undangan Published milik ${targetEmail || targetUid}`.slice(0, 500),
+            createdAt: chunkNow,
+          });
+          await invBatch.commit();
+          archivedInvitationsCount += chunkIds.length;
         }
-        await invBatch.commit();
+      } catch (archErr) {
+        invitationsArchiveOk = false;
+        console.error('DEACTIVATE_INVITATION_ARCHIVE_FAILED', { targetUid, error: archErr?.message || archErr });
       }
     }
 
@@ -1724,15 +2368,207 @@ app.post('/api/admin/users/:uid/status', requireAuth, requireAdmin, async (req, 
       console.warn('adminAuth.updateUser/revokeRefreshTokens skipped/failed:', authErr?.message || authErr);
     }
 
-    return res.json({ ok: true, uid: targetUid, isActive, authSyncOk });
+    return res.json({
+      ok: true,
+      uid: targetUid,
+      isActive,
+      authSyncOk,
+      archivedInvitationsCount,
+      invitationsArchiveOk,
+    });
   } catch (err) {
-    console.error('POST /api/admin/users/:uid/status error:', err);
-    return res.status(500).json({ error: 'Gagal memperbarui status pengguna.' });
+    const status = typeof err?.status === 'number' && err.status >= 400 && err.status < 500 ? err.status : 500;
+    console.error('POST /api/admin/users/:uid/status error:', err?.message || err);
+    return res.status(status).json({ error: status < 500 ? err.message : 'Gagal memperbarui status pengguna.' });
+  }
+});
+
+app.post('/api/admin/invitations/:id/archive', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    if (!checkRateLimit(`admin-inv-mod:${req.user.uid}`, 60, 15 * 60 * 1000)) {
+      return res.status(429).json({ error: 'Terlalu banyak tindakan moderasi. Mohon tunggu sebentar.' });
+    }
+    const id = asString(req.params.id, 128);
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(id)) {
+      return res.status(400).json({ error: 'ID undangan tidak valid.' });
+    }
+    const reason = asString(req.body?.reason, 300);
+    if (reason.length < 5) {
+      return res.status(400).json({ error: 'Alasan pengarsipan wajib diisi (minimal 5 karakter).' });
+    }
+
+    await db.runTransaction(async (tx) => {
+      const invRef = db.collection('invitations').doc(id);
+      const invSnap = await tx.get(invRef);
+      if (!invSnap.exists) {
+        throw Object.assign(new Error('Undangan tidak ditemukan.'), { status: 404 });
+      }
+      const inv = invSnap.data() || {};
+      if (inv.status === 'archived' && inv.archivedByAdmin === true) {
+        throw Object.assign(new Error('Undangan ini sudah diarsipkan oleh administrator.'), { status: 400 });
+      }
+      const prevStatus = inv.status === 'archived'
+        ? (['draft', 'published', 'expired'].includes(inv.previousStatus) ? inv.previousStatus : 'draft')
+        : (['draft', 'published', 'expired'].includes(inv.status) ? inv.status : 'draft');
+      const now = FieldValue.serverTimestamp();
+      tx.update(invRef, {
+        status: 'archived',
+        previousStatus: prevStatus,
+        archivedByAdmin: true,
+        archivedReason: reason,
+        updatedAt: now,
+      });
+      tx.set(db.collection('admin_audit_logs').doc(), {
+        actorUid: req.user.uid,
+        actorEmail: req.user.email,
+        action: 'ARCHIVE_INVITATION',
+        targetType: 'invitation',
+        targetId: id,
+        targetTitle: String(inv.title || '').slice(0, 160),
+        targetSlug: String(inv.slug || '').slice(0, 80),
+        targetOwnerId: String(inv.ownerId || '').slice(0, 128),
+        reason,
+        detail: `Mengarsipkan undangan "${String(inv.title || id).slice(0, 120)}" (/${String(inv.slug || '-').slice(0, 80)})`.slice(0, 500),
+        createdAt: now,
+      });
+    });
+
+    return res.json({ ok: true, id, status: 'archived' });
+  } catch (err) {
+    const status = typeof err?.status === 'number' && err.status >= 400 && err.status < 500 ? err.status : 500;
+    console.error('POST /api/admin/invitations/:id/archive error:', err?.message || err);
+    return res.status(status).json({ error: status < 500 ? err.message : 'Gagal mengarsipkan undangan.' });
+  }
+});
+
+app.post('/api/admin/invitations/:id/unarchive', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    if (!checkRateLimit(`admin-inv-mod:${req.user.uid}`, 60, 15 * 60 * 1000)) {
+      return res.status(429).json({ error: 'Terlalu banyak tindakan moderasi. Mohon tunggu sebentar.' });
+    }
+    const id = asString(req.params.id, 128);
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(id)) {
+      return res.status(400).json({ error: 'ID undangan tidak valid.' });
+    }
+    const reason = asString(req.body?.reason, 300);
+    if (reason.length < 5) {
+      return res.status(400).json({ error: 'Alasan pemulihan wajib diisi (minimal 5 karakter).' });
+    }
+
+    let restoredStatus = 'draft';
+    await db.runTransaction(async (tx) => {
+      const invRef = db.collection('invitations').doc(id);
+      const invSnap = await tx.get(invRef);
+      if (!invSnap.exists) {
+        throw Object.assign(new Error('Undangan tidak ditemukan.'), { status: 404 });
+      }
+      const inv = invSnap.data() || {};
+      if (inv.status !== 'archived') {
+        throw Object.assign(new Error('Hanya undangan berstatus diarsipkan yang dapat dipulihkan.'), { status: 400 });
+      }
+      restoredStatus = inv.previousStatus === 'expired' ? 'expired' : 'draft';
+      const now = FieldValue.serverTimestamp();
+      tx.update(invRef, {
+        status: restoredStatus,
+        previousStatus: FieldValue.delete(),
+        archivedByAdmin: false,
+        archivedReason: '',
+        updatedAt: now,
+      });
+      tx.set(db.collection('admin_audit_logs').doc(), {
+        actorUid: req.user.uid,
+        actorEmail: req.user.email,
+        action: 'UNARCHIVE_INVITATION',
+        targetType: 'invitation',
+        targetId: id,
+        targetTitle: String(inv.title || '').slice(0, 160),
+        targetSlug: String(inv.slug || '').slice(0, 80),
+        targetOwnerId: String(inv.ownerId || '').slice(0, 128),
+        reason,
+        detail: `Memulihkan undangan "${String(inv.title || id).slice(0, 120)}" (/${String(inv.slug || '-').slice(0, 80)}) ke ${restoredStatus}`.slice(0, 500),
+        createdAt: now,
+      });
+    });
+
+    return res.json({ ok: true, id, status: restoredStatus });
+  } catch (err) {
+    const status = typeof err?.status === 'number' && err.status >= 400 && err.status < 500 ? err.status : 500;
+    console.error('POST /api/admin/invitations/:id/unarchive error:', err?.message || err);
+    return res.status(status).json({ error: status < 500 ? err.message : 'Gagal memulihkan undangan.' });
+  }
+});
+
+app.delete('/api/admin/invitations/:id', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    if (!checkRateLimit(`admin-inv-mod:${req.user.uid}`, 60, 15 * 60 * 1000)) {
+      return res.status(429).json({ error: 'Terlalu banyak tindakan moderasi. Mohon tunggu sebentar.' });
+    }
+    const id = asString(req.params.id, 128);
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(id)) {
+      return res.status(400).json({ error: 'ID undangan tidak valid.' });
+    }
+    const reason = asString(req.body?.reason, 300);
+    if (reason.length < 5) {
+      return res.status(400).json({ error: 'Alasan penghapusan permanen wajib diisi (minimal 5 karakter).' });
+    }
+
+    await db.runTransaction(async (tx) => {
+      const invRef = db.collection('invitations').doc(id);
+      const invSnap = await tx.get(invRef);
+      if (!invSnap.exists) {
+        throw Object.assign(new Error('Undangan tidak ditemukan.'), { status: 404 });
+      }
+      const inv = invSnap.data() || {};
+      const currentSlug = inv.slug;
+      let slugRef = null;
+      let slugSnap = null;
+      if (typeof currentSlug === 'string' && currentSlug) {
+        slugRef = db.collection('slugs').doc(currentSlug);
+        slugSnap = await tx.get(slugRef);
+      }
+      if (slugRef && slugSnap?.exists && slugSnap.data()?.invitationId === id) {
+        tx.delete(slugRef);
+      }
+      tx.delete(invRef);
+      tx.set(db.collection('admin_audit_logs').doc(), {
+        actorUid: req.user.uid,
+        actorEmail: req.user.email,
+        action: 'DELETE_INVITATION',
+        targetType: 'invitation',
+        targetId: id,
+        targetTitle: String(inv.title || '').slice(0, 160),
+        targetSlug: String(inv.slug || '').slice(0, 80),
+        targetOwnerId: String(inv.ownerId || '').slice(0, 128),
+        reason,
+        detail: `Menghapus permanen undangan "${String(inv.title || id).slice(0, 120)}" (/${String(inv.slug || '-').slice(0, 80)})`.slice(0, 500),
+        createdAt: FieldValue.serverTimestamp(),
+      });
+    });
+
+    const collections = ['invitation_media', 'guests', 'rsvps', 'wishes'];
+    const settled = await Promise.allSettled(
+      collections.map((col) => deleteByField(col, 'invitationId', id))
+    );
+    const failures = settled
+      .map((r, idx) => (r.status === 'rejected' ? { collection: collections[idx], error: r.reason?.message || String(r.reason) } : null))
+      .filter(Boolean);
+    if (failures.length > 0) {
+      console.error('ORPHAN_CLEANUP_INCOMPLETE', { invitationId: id, failures });
+    }
+
+    return res.json({ ok: true, id, cleanupIncomplete: failures.length > 0 });
+  } catch (err) {
+    const status = typeof err?.status === 'number' && err.status >= 400 && err.status < 500 ? err.status : 500;
+    console.error('DELETE /api/admin/invitations/:id error:', err?.message || err);
+    return res.status(status).json({ error: status < 500 ? err.message : 'Gagal menghapus undangan.' });
   }
 });
 
 app.post('/api/admin/templates', requireAuth, requireAdmin, async (req, res) => {
   try {
+    if (!checkRateLimit(`admin-tpl-write:${req.user.uid}`, 30, 15 * 60 * 1000)) {
+      return res.status(429).json({ error: 'Terlalu banyak perubahan template. Mohon tunggu sebentar.' });
+    }
     const name = asString(req.body?.name, 80);
     const description = asString(req.body?.description, 300);
     const styleKey = normalizeSlug(asString(req.body?.styleKey, 60) || name).slice(0, 40) || 'custom';
@@ -1762,6 +2598,7 @@ app.post('/api/admin/templates', requireAuth, requireAdmin, async (req, res) => 
       createdAt: now,
     });
     batch.set(db.collection('admin_audit_logs').doc(), {
+      actorUid: req.user.uid,
       actorEmail: req.user.email,
       action: 'CREATE_TEMPLATE',
       targetType: 'template',
@@ -1783,6 +2620,9 @@ app.post('/api/admin/templates', requireAuth, requireAdmin, async (req, res) => 
 
 app.patch('/api/admin/templates/:id', requireAuth, requireAdmin, async (req, res) => {
   try {
+    if (!checkRateLimit(`admin-tpl-write:${req.user.uid}`, 30, 15 * 60 * 1000)) {
+      return res.status(429).json({ error: 'Terlalu banyak perubahan template. Mohon tunggu sebentar.' });
+    }
     const id = asString(req.params.id, 128);
     if (!/^[a-zA-Z0-9_-]{1,128}$/.test(id)) {
       return res.status(400).json({ error: 'ID template tidak valid.' });
@@ -1799,6 +2639,7 @@ app.patch('/api/admin/templates/:id', requireAuth, requireAdmin, async (req, res
     const batch = db.batch();
     batch.update(tplRef, { isActive });
     batch.set(db.collection('admin_audit_logs').doc(), {
+      actorUid: req.user.uid,
       actorEmail: req.user.email,
       action: isActive ? 'ENABLE_TEMPLATE' : 'DISABLE_TEMPLATE',
       targetType: 'template',
@@ -1816,10 +2657,18 @@ app.patch('/api/admin/templates/:id', requireAuth, requireAdmin, async (req, res
 
 app.put('/api/admin/settings', requireAuth, requireAdmin, async (req, res) => {
   try {
+    if (!checkRateLimit(`admin-settings-write:${req.user.uid}`, 30, 15 * 60 * 1000)) {
+      return res.status(429).json({ error: 'Terlalu banyak perubahan pengaturan. Mohon tunggu sebentar.' });
+    }
     const appName = asString(req.body?.appName, 80) || 'e-invitation';
     const tagline = asString(req.body?.tagline, 200);
     const supportText = asString(req.body?.supportText, 400);
-    const maxFreeInvitations = Math.max(1, Math.min(1000, Math.floor(Number(req.body?.maxFreeInvitations) || 10)));
+    const rawMax = req.body?.maxFreeInvitations;
+    const parsedMax = Number(rawMax);
+    if (rawMax === '' || rawMax === null || rawMax === undefined || !Number.isInteger(parsedMax) || parsedMax < 1 || parsedMax > 1000) {
+      return res.status(400).json({ error: 'Batas maksimal undangan harus berupa bilangan bulat antara 1 dan 1000.' });
+    }
+    const maxFreeInvitations = parsedMax;
     const rawDisabled = Array.isArray(req.body?.disabledCategories) ? req.body.disabledCategories : [];
     const disabledCategories = Array.from(
       new Set(rawDisabled.filter((c) => typeof c === 'string' && ALLOWED_CATEGORIES.has(c)))
@@ -1836,6 +2685,7 @@ app.put('/api/admin/settings', requireAuth, requireAdmin, async (req, res) => {
       updatedAt: now,
     });
     batch.set(db.collection('admin_audit_logs').doc(), {
+      actorUid: req.user.uid,
       actorEmail: req.user.email,
       action: 'UPDATE_SETTINGS',
       targetType: 'platform_settings',
@@ -1916,7 +2766,7 @@ app.get('/sitemap.xml', async (req, res) => {
     const invSnap = await db
       .collection('invitations')
       .where('status', '==', 'published')
-      .select('slug', 'updatedAt', 'publishedAt', 'ownerId')
+      .select('slug', 'updatedAt', 'publishedAt', 'ownerId', 'archivedByAdmin')
       .limit(200)
       .get();
 
@@ -1946,7 +2796,7 @@ app.get('/sitemap.xml', async (req, res) => {
     for (const d of invSnap.docs) {
       const data = d.data() || {};
       const slug = normalizeSlug(data.slug || '');
-      if (!isValidSlug(slug) || !activeOwners.has(String(data.ownerId || ''))) continue;
+      if (data.archivedByAdmin === true || !isValidSlug(slug) || !activeOwners.has(String(data.ownerId || ''))) continue;
       const isoDate = toIso(data.updatedAt) || toIso(data.publishedAt) || '';
       urls.push({
         loc: `${CANONICAL_BASE_URL}/${encodeURIComponent(slug)}`,
@@ -2049,13 +2899,10 @@ app.get('/:slug', async (req, res, next) => {
   try {
     const slug = normalizeSlug(rawSlug);
     const inv = isValidSlug(slug) ? await resolveInvitationBySlug(slug) : null;
-    const rawHost = String(req.get('host') || '');
-    const safeHost = /^[a-zA-Z0-9.-]+(:[0-9]{1,5})?$/.test(rawHost) ? rawHost : '';
-    const safeProto = req.protocol === 'http' || req.protocol === 'https' ? req.protocol : 'https';
     const configuredBase = typeof process.env.PUBLIC_BASE_URL === 'string' && isHttpsUrl(process.env.PUBLIC_BASE_URL)
       ? process.env.PUBLIC_BASE_URL.replace(/\/+$/, '')
       : '';
-    const origin = configuredBase || (safeHost ? `${safeProto}://${safeHost}` : CANONICAL_BASE_URL);
+    const origin = configuredBase || CANONICAL_BASE_URL;
     const baseHtml = readIndexHtml();
 
     if (!inv) {
@@ -2070,12 +2917,12 @@ app.get('/:slug', async (req, res, next) => {
       );
     }
 
-    if (inv.status === 'archived' || inv.status === 'expired') {
+    if (inv.status === 'archived' || inv.archivedByAdmin === true || inv.status === 'expired') {
       return res.status(410).send(
         injectOgMeta(baseHtml, {
           title: 'e-invitation | Undangan Tidak Aktif',
           description:
-            inv.status === 'archived'
+            inv.status === 'archived' || inv.archivedByAdmin === true
               ? 'Undangan ini telah diarsipkan oleh penyelenggara.'
               : 'Masa aktif undangan ini telah berakhir.',
           image: origin ? `${origin}/og-default.png` : '/og-default.png',

@@ -51,6 +51,7 @@ export function EditInvitationPage() {
   const { showToast } = useToast();
 
   const [inv, setInv] = useState<InvitationDoc | null>(null);
+  const [savedStatus, setSavedStatus] = useState<InvitationStatus>('draft');
   const [fetching, setFetching] = useState(true);
   const [tab, setTab] = useState<EditorTab>('info');
   const [saving, setSaving] = useState(false);
@@ -76,6 +77,7 @@ export function EditInvitationPage() {
         const data = { id: snap.id, ...(snap.data() as Omit<InvitationDoc, 'id'>) };
         if (active) {
           setInv(data);
+          setSavedStatus(data.status);
           setSlugInput(data.slug);
         }
         const mediaSnap = await getDocs(
@@ -148,7 +150,18 @@ export function EditInvitationPage() {
       sortOrder: m.sortOrder || 0,
     }));
 
+  const isLocked = Boolean(inv.archivedByAdmin || savedStatus === 'archived' || savedStatus === 'expired');
+
   const handleSaveChanges = async () => {
+    if (isLocked) {
+      showToast(
+        inv.archivedByAdmin
+          ? 'Undangan ini diarsipkan oleh administrator dan tidak dapat diubah.'
+          : 'Undangan berstatus diarsipkan atau kedaluwarsa tidak dapat diubah.',
+        'error'
+      );
+      return;
+    }
     const cleanTitle = inv.title.trim();
     if (!cleanTitle) {
       showToast('Judul undangan wajib diisi.', 'error');
@@ -157,15 +170,16 @@ export function EditInvitationPage() {
     }
     const mapsUrl = String(inv.eventData.mapsUrl || '').trim();
     const googleMapsRe =
-      /^https:\/\/(((www\.)?google\.(com|co\.[a-z]{2}|com\.[a-z]{2}|[a-z]{2})\/maps(\/.*|\?.*)?)|(maps\.google\.(com|co\.[a-z]{2}|com\.[a-z]{2}|[a-z]{2})(\/.*|\?.*)?)|(maps\.app\.goo\.gl\/[A-Za-z0-9_-]+(\?.*)?)|(goo\.gl\/maps\/[A-Za-z0-9_-]+(\?.*)?))$/;
-    if (mapsUrl && !googleMapsRe.test(mapsUrl)) {
+      /^https:\/\/(((www\.)?google\.(com|co\.id|co\.uk|co\.jp|co\.in|co\.nz|co\.za|co\.kr|co\.th|com\.au|com\.sg|com\.my|com\.ph|com\.br|com\.mx|com\.tr|com\.tw|com\.hk|com\.vn|de|fr|es|it|nl|ca|pl|se|ch|at|be|dk|fi|no|pt|ie)\/maps([/?][A-Za-z0-9._~:/?#[\]@!$&*+,=%()-]*)?)|(maps\.google\.(com|co\.id|co\.uk|co\.jp|co\.in|co\.nz|co\.za|co\.kr|co\.th|com\.au|com\.sg|com\.my|com\.ph|com\.br|com\.mx|com\.tr|com\.tw|com\.hk|com\.vn|de|fr|es|it|nl|ca|pl|se|ch|at|be|dk|fi|no|pt|ie)((\/maps([/?][A-Za-z0-9._~:/?#[\]@!$&*+,=%()-]*)?)|(\/?([?][A-Za-z0-9._~:/?#[\]@!$&*+,=%()-]*)?)))|(maps\.app\.goo\.gl\/[A-Za-z0-9_-]+([?][A-Za-z0-9._~:/?#[\]@!$&*+,=%()-]*)?)|(goo\.gl\/maps\/[A-Za-z0-9_-]+([?][A-Za-z0-9._~:/?#[\]@!$&*+,=%()-]*)?))$/;
+    const dotSegmentRe = /(\/|%2f)(\.|%2e){1,2}(\/|%2f|[?#]|$)/i;
+    if (mapsUrl && (!googleMapsRe.test(mapsUrl) || dotSegmentRe.test(mapsUrl))) {
       showToast('Tautan Google Maps harus berupa URL https:// Google Maps yang valid.', 'error');
       setTab('info');
       return;
     }
     const musicUrl = String(inv.designSettings.musicUrl || '').trim();
     const bgUrl = String(inv.designSettings.backgroundImageUrl || '').trim();
-    const hostHttpsRe = /^https:\/\/[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+(:[0-9]{1,5})?(\/.*)?$/;
+    const hostHttpsRe = /^https:\/\/([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,63}([/?][A-Za-z0-9._~:/?#[\]@!$&*+,=%-]*)?$/;
     if (musicUrl && !hostHttpsRe.test(musicUrl)) {
       showToast('URL musik latar harus berupa https:// yang valid.', 'error');
       setTab('design');
@@ -227,6 +241,7 @@ export function EditInvitationPage() {
       if (refreshed.exists()) {
         const data = { id: refreshed.id, ...(refreshed.data() as Omit<InvitationDoc, 'id'>) };
         setInv(data);
+        setSavedStatus(data.status);
         setSlugInput(data.slug);
       }
       showToast('Perubahan undangan tersimpan!', 'success');
@@ -238,6 +253,16 @@ export function EditInvitationPage() {
   };
 
   const handleUploadMedia = async (e: React.ChangeEvent<HTMLInputElement>, kind: 'cover' | 'gallery') => {
+    if (isLocked) {
+      e.target.value = '';
+      showToast(
+        inv.archivedByAdmin
+          ? 'Undangan ini diarsipkan oleh administrator dan tidak dapat diubah.'
+          : 'Undangan berstatus diarsipkan atau kedaluwarsa tidak dapat diubah.',
+        'error'
+      );
+      return;
+    }
     const file = e.target.files?.[0];
     if (!file || !user) return;
     e.target.value = '';
@@ -274,6 +299,15 @@ export function EditInvitationPage() {
   };
 
   const handleDeleteMedia = async (media: InvitationMediaDoc) => {
+    if (isLocked) {
+      showToast(
+        inv.archivedByAdmin
+          ? 'Undangan ini diarsipkan oleh administrator dan tidak dapat diubah.'
+          : 'Undangan berstatus diarsipkan atau kedaluwarsa tidak dapat diubah.',
+        'error'
+      );
+      return;
+    }
     try {
       await deleteDoc(doc(db, 'invitation_media', media.id));
       setMediaDocs((prev) => prev.filter((m) => m.id !== media.id));
@@ -307,6 +341,40 @@ export function EditInvitationPage() {
 
   return (
     <div style={{ maxWidth: '1240px', margin: '0 auto', padding: '1.25rem 1rem 3rem' }}>
+      {isLocked && (
+        <div
+          role="alert"
+          className="yaru-card"
+          style={{
+            padding: '0.85rem 1rem',
+            marginBottom: '1rem',
+            borderColor: inv.archivedByAdmin ? 'var(--accent-danger)' : 'var(--accent-amber)',
+            backgroundColor: inv.archivedByAdmin ? 'rgba(224,27,36,0.1)' : 'rgba(245,194,17,0.1)',
+            color: 'var(--text-primary)',
+            fontSize: '0.86rem',
+            lineHeight: 1.5,
+          }}
+        >
+          {inv.archivedByAdmin ? (
+            <>
+              <strong style={{ color: 'var(--accent-danger)' }}>Undangan Diarsipkan oleh Administrator:</strong>{' '}
+              Undangan ini dikunci dan tidak dapat diubah, dihapus, atau dipublikasikan kembali.
+              {inv.archivedReason ? ` Alasan: ${inv.archivedReason}` : ''}
+            </>
+          ) : savedStatus === 'expired' ? (
+            <>
+              <strong style={{ color: 'var(--accent-amber)' }}>Undangan Kedaluwarsa:</strong>{' '}
+              Masa aktif undangan ini telah berakhir sehingga konten dan status tidak dapat diubah kembali.
+            </>
+          ) : (
+            <>
+              <strong style={{ color: 'var(--accent-amber)' }}>Undangan Diarsipkan:</strong>{' '}
+              Undangan ini dikunci dalam status arsip. Hubungi administrator platform jika perlu memulihkannya ke Draft.
+            </>
+          )}
+        </div>
+      )}
+
       {/* Top Action Bar */}
       <div
         className="yaru-card"
@@ -350,7 +418,7 @@ export function EditInvitationPage() {
           <button type="button" onClick={() => setShareOpen(true)} className="yaru-btn-secondary" style={{ fontSize: '0.8rem', padding: '0.42rem 0.7rem' }}>
             <Share2 size={14} /> Bagikan
           </button>
-          <button type="button" disabled={saving} onClick={handleSaveChanges} className="yaru-btn-primary" style={{ fontSize: '0.82rem', padding: '0.44rem 0.9rem' }}>
+          <button type="button" disabled={saving || isLocked} onClick={handleSaveChanges} className="yaru-btn-primary" style={{ fontSize: '0.82rem', padding: '0.44rem 0.9rem' }}>
             <Save size={14} /> {saving ? 'Menyimpan...' : 'Simpan'}
           </button>
         </div>
@@ -582,13 +650,17 @@ export function EditInvitationPage() {
                     style={{ width: '100%', maxHeight: '180px', objectFit: 'cover', borderRadius: '10px', marginBottom: '0.5rem' }}
                   />
                 )}
-                <label className="yaru-btn-secondary" style={{ width: '100%', cursor: 'pointer' }}>
+                <label
+                  className="yaru-btn-secondary"
+                  style={{ width: '100%', cursor: isLocked ? 'not-allowed' : 'pointer', opacity: isLocked ? 0.55 : 1 }}
+                >
                   <Upload size={15} /> Unggah Foto Utama
-                  <input type="file" accept="image/*" hidden onChange={(e) => handleUploadMedia(e, 'cover')} />
+                  <input type="file" accept="image/*" hidden disabled={isLocked} onChange={(e) => handleUploadMedia(e, 'cover')} />
                 </label>
                 <input
                   type="url"
                   className="yaru-input"
+                  disabled={isLocked}
                   style={{ marginTop: '0.45rem', fontSize: '0.82rem' }}
                   value={inv.coverPhotoUrl.startsWith('/api/media/') ? '' : inv.coverPhotoUrl}
                   onChange={(e) => setInv({ ...inv, coverPhotoUrl: e.target.value })}
@@ -600,9 +672,12 @@ export function EditInvitationPage() {
                 <h3 style={{ margin: '0 0 0.45rem', fontSize: '0.95rem', fontWeight: 700 }}>
                   Galeri Foto ({galleryPreview.length})
                 </h3>
-                <label className="yaru-btn-primary" style={{ width: '100%', cursor: 'pointer', marginBottom: '0.75rem' }}>
+                <label
+                  className="yaru-btn-primary"
+                  style={{ width: '100%', cursor: isLocked ? 'not-allowed' : 'pointer', opacity: isLocked ? 0.55 : 1, marginBottom: '0.75rem' }}
+                >
                   <Upload size={15} /> Tambah Foto Galeri
-                  <input type="file" accept="image/*" hidden onChange={(e) => handleUploadMedia(e, 'gallery')} />
+                  <input type="file" accept="image/*" hidden disabled={isLocked} onChange={(e) => handleUploadMedia(e, 'gallery')} />
                 </label>
 
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(110px, 1fr))', gap: '0.55rem' }}>
@@ -615,24 +690,26 @@ export function EditInvitationPage() {
                           alt={m.caption}
                           style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                         />
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteMedia(m)}
-                          aria-label="Hapus foto"
-                          style={{
-                            position: 'absolute',
-                            top: '4px',
-                            right: '4px',
-                            backgroundColor: 'rgba(0,0,0,0.65)',
-                            color: '#fff',
-                            border: 'none',
-                            borderRadius: '6px',
-                            padding: '4px',
-                            cursor: 'pointer',
-                          }}
-                        >
-                          <Trash2 size={13} />
-                        </button>
+                        {!isLocked && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteMedia(m)}
+                            aria-label="Hapus foto"
+                            style={{
+                              position: 'absolute',
+                              top: '4px',
+                              right: '4px',
+                              backgroundColor: 'rgba(0,0,0,0.65)',
+                              color: '#fff',
+                              border: 'none',
+                              borderRadius: '6px',
+                              padding: '4px',
+                              cursor: 'pointer',
+                            }}
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        )}
                       </div>
                     ))}
                 </div>
@@ -687,12 +764,13 @@ export function EditInvitationPage() {
                 <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, marginBottom: '0.25rem' }}>Status Publikasi</label>
                 <select
                   className="yaru-select"
+                  disabled={isLocked}
                   value={inv.status}
                   onChange={(e) => setInv({ ...inv, status: e.target.value as InvitationStatus })}
                 >
-                  <option value="draft">Draft (Belum Publik)</option>
-                  <option value="published">Published (Aktif Publik)</option>
-                  <option value="archived">Archived (Diarsipkan)</option>
+                  <option value="draft" disabled={isLocked}>Draft (Belum Publik)</option>
+                  <option value="published" disabled={isLocked}>Published (Aktif Publik)</option>
+                  <option value="archived" disabled={isLocked}>Archived (Diarsipkan)</option>
                   <option value="expired">Expired (Kedaluwarsa)</option>
                 </select>
               </div>
