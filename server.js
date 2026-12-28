@@ -624,7 +624,11 @@ async function requireAuth(req, res, next) {
     if (!token) {
       return res.status(401).json({ error: 'Token autentikasi kosong.' });
     }
-    const decoded = await adminAuth.verifyIdToken(token, true);
+    // Verify JWT cryptographically without checkRevoked=true, which calls Identity Toolkit
+    // accounts:lookup and fails on Starter Tier Cloud Run default SA (missing firebaseauth.users.get).
+    // Real-time account deactivation and admin revocation are enforced via Firestore users/{uid}.isActive
+    // and admins/{uid}.isActive on every protected route.
+    const decoded = await adminAuth.verifyIdToken(token);
     if (decoded.email_verified !== true) {
       return res.status(403).json({ error: 'Email akun Anda belum terverifikasi.' });
     }
@@ -661,7 +665,7 @@ app.use((req, res, next) => {
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader(
     'Content-Security-Policy',
-    "default-src 'self'; script-src 'self' https://apis.google.com https://accounts.google.com https://www.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' https: data: blob:; media-src 'self' https:; connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com wss://*.firebaseio.com https://apis.google.com https://accounts.google.com https://www.gstatic.com; frame-src 'self' https://*.firebaseapp.com https://accounts.google.com https://apis.google.com; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'"
+    "default-src 'self'; script-src 'self' https://apis.google.com https://accounts.google.com https://www.gstatic.com https://ssl.gstatic.com https://www.google.com https://*.firebaseapp.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' https: data: blob:; media-src 'self' https:; connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com wss://*.firebaseio.com https://apis.google.com https://accounts.google.com https://www.gstatic.com https://www.google.com; frame-src 'self' https://*.firebaseapp.com https://accounts.google.com https://apis.google.com https://www.google.com; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'"
   );
   next();
 });

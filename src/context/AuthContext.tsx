@@ -155,23 +155,39 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setAdminLoading(true);
     try {
       const token = await firebaseUser.getIdToken();
-      const resp = await fetch('/api/auth/session', {
+      let resp = await fetch('/api/auth/session', {
         headers: { Authorization: `Bearer ${token}` },
       });
+      if (resp.status === 401) {
+        const freshToken = await firebaseUser.getIdToken(true);
+        resp = await fetch('/api/auth/session', {
+          headers: { Authorization: `Bearer ${freshToken}` },
+        });
+      }
       if (sessionReqIdRef.current !== reqId) return;
+      const safeName = (firebaseUser.displayName || '').trim() || (firebaseUser.email?.split('@')[0] || '').trim() || 'Pengguna';
+      const safePhoto = sanitizeHttpsPhoto(firebaseUser.photoURL);
       if (!resp.ok) {
+        console.warn('Admin session sync failed:', resp.status);
         setIsAdmin(false);
+        const hint: CachedNavUser = {
+          uid: firebaseUser.uid,
+          displayName: safeName.slice(0, 120),
+          photoURL: safePhoto,
+          isAdmin: false,
+        };
+        setCachedNavUser(hint);
+        writeCachedNavUser(hint);
         return;
       }
       const data = await resp.json().catch(() => ({}));
       if (sessionReqIdRef.current !== reqId) return;
       const verifiedAdmin = Boolean(data?.isAdmin);
       setIsAdmin(verifiedAdmin);
-      const safeName = (firebaseUser.displayName || '').trim() || (firebaseUser.email?.split('@')[0] || '').trim() || 'Pengguna';
       const hint: CachedNavUser = {
         uid: firebaseUser.uid,
         displayName: safeName.slice(0, 120),
-        photoURL: sanitizeHttpsPhoto(firebaseUser.photoURL),
+        photoURL: safePhoto,
         isAdmin: verifiedAdmin,
       };
       setCachedNavUser(hint);
@@ -229,6 +245,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const code = (err as { code?: string; message?: string })?.code || '';
       const msg = (err as { message?: string })?.message || '';
       if (msg === 'REDIRECTING_LOCALHOST') return null;
+      console.error('Google Sign-In error:', code, msg);
+      if (code === 'auth/network-request-failed') {
+        showToast('Koneksi ke layanan login Google gagal. Periksa jaringan Anda lalu coba lagi.', 'error');
+        return null;
+      }
       if (
         code === 'auth/popup-blocked' ||
         code === 'auth/popup-closed-by-user' ||

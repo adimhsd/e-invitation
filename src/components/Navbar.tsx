@@ -171,9 +171,6 @@ export function Navbar() {
             </Link>
 
             <nav className="hidden md:flex items-center gap-1" aria-label="Navigasi utama">
-              <Link to="/" onClick={handleHomeClick} style={navLinkStyle(isActive('/'))}>
-                Beranda
-              </Link>
               <Link to="/#templates" onClick={handleTemplatesClick} style={navLinkStyle(isTemplatesActive)}>
                 Template
               </Link>
@@ -334,9 +331,6 @@ export function Navbar() {
             className="yaru-nav-dropdown"
             aria-label="Menu navigasi"
           >
-            <Link to="/" onClick={handleHomeClick} style={navLinkStyle(isActive('/'))}>
-              Beranda
-            </Link>
             <Link to="/#templates" onClick={handleTemplatesClick} style={navLinkStyle(isTemplatesActive)}>
               Template
             </Link>
