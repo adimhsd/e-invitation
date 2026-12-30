@@ -5,24 +5,17 @@ export interface CompressedImage {
   previewUrl: string;
 }
 
+export interface CompressImageOptions {
+  preferJpeg?: boolean;
+}
+
 const MAX_DIMENSION = 960;
 const MAX_BASE64_LENGTH = 160_000;
 
-export async function compressImageFile(file: File): Promise<CompressedImage> {
-  if (!file.type.startsWith('image/')) {
-    throw new Error('Berkas harus berupa gambar (JPG, PNG, atau WebP).');
-  }
-  if (file.size > 12 * 1024 * 1024) {
-    throw new Error('Ukuran berkas awal terlalu besar (maksimal 12 MB).');
-  }
-
-  const dataUrl = await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(new Error('Gagal membaca berkas gambar.'));
-    reader.readAsDataURL(file);
-  });
-
+async function compressDataUrl(
+  dataUrl: string,
+  options?: CompressImageOptions
+): Promise<CompressedImage> {
   const img = await new Promise<HTMLImageElement>((resolve, reject) => {
     const el = new Image();
     el.onload = () => resolve(el);
@@ -55,15 +48,17 @@ export async function compressImageFile(file: File): Promise<CompressedImage> {
     return idx >= 0 ? out.slice(idx + 1) : out;
   };
 
-  let mimeType: 'image/webp' | 'image/jpeg' = 'image/webp';
-  let quality = 0.8;
+  let mimeType: 'image/webp' | 'image/jpeg' = options?.preferJpeg ? 'image/jpeg' : 'image/webp';
+  let quality = options?.preferJpeg ? 0.82 : 0.8;
   let base64 = tryEncode(mimeType, quality);
 
   // Fallback to JPEG if browser cannot emit webp
-  const checkHeader = canvas.toDataURL('image/webp', 0.8);
-  if (!checkHeader.startsWith('data:image/webp')) {
-    mimeType = 'image/jpeg';
-    base64 = tryEncode(mimeType, quality);
+  if (mimeType === 'image/webp') {
+    const checkHeader = canvas.toDataURL('image/webp', 0.8);
+    if (!checkHeader.startsWith('data:image/webp')) {
+      mimeType = 'image/jpeg';
+      base64 = tryEncode(mimeType, quality);
+    }
   }
 
   while (base64.length > MAX_BASE64_LENGTH && quality > 0.32) {
@@ -96,4 +91,29 @@ export async function compressImageFile(file: File): Promise<CompressedImage> {
     sizeKB,
     previewUrl: `data:${mimeType};base64,${base64}`,
   };
+}
+
+export async function compressImageFile(
+  file: File,
+  options?: CompressImageOptions
+): Promise<CompressedImage> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error('Berkas harus berupa gambar (JPG, PNG, atau WebP).');
+  }
+  if (file.size > 12 * 1024 * 1024) {
+    throw new Error('Ukuran berkas awal terlalu besar (maksimal 12 MB).');
+  }
+
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error('Gagal membaca berkas gambar.'));
+    reader.readAsDataURL(file);
+  });
+
+  return compressDataUrl(dataUrl, options);
+}
+
+export async function convertDataUrlToJpeg(dataUrl: string): Promise<CompressedImage> {
+  return compressDataUrl(dataUrl, { preferJpeg: true });
 }

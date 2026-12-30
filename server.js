@@ -478,6 +478,135 @@ async function deleteInvitationCascade(invitationId, options = {}) {
   return { cleanupIncomplete: failures.length > 0, wasAdminArchived };
 }
 
+function formatDateIdServer(isoDate) {
+  if (typeof isoDate !== 'string') return '';
+  const clean = isoDate.trim();
+  const m = clean.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return clean;
+  const months = [
+    'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
+    'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember',
+  ];
+  const monthIdx = Number(m[2]) - 1;
+  if (monthIdx < 0 || monthIdx > 11) return clean;
+  return `${Number(m[3])} ${months[monthIdx]} ${m[1]}`;
+}
+
+function parseImageDimensions(buf, mimeType) {
+  try {
+    if (!Buffer.isBuffer(buf) || buf.length < 24) return null;
+    if (mimeType === 'image/png') {
+      if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+        const width = buf.readUInt32BE(16);
+        const height = buf.readUInt32BE(20);
+        if (width > 0 && height > 0) return { width, height };
+      }
+      return null;
+    }
+    if (mimeType === 'image/jpeg') {
+      if (buf[0] !== 0xff || buf[1] !== 0xd8) return null;
+      let offset = 2;
+      while (offset + 9 < buf.length) {
+        if (buf[offset] !== 0xff) break;
+        const marker = buf[offset + 1];
+        if (marker === 0xd8 || marker === 0xd9 || (marker >= 0xd0 && marker <= 0xd7) || marker === 0x01) {
+          offset += 2;
+          continue;
+        }
+        const segLen = buf.readUInt16BE(offset + 2);
+        if (segLen < 2) break;
+        if (
+          (marker >= 0xc0 && marker <= 0xc3) ||
+          (marker >= 0xc5 && marker <= 0xc7) ||
+          (marker >= 0xc9 && marker <= 0xcb) ||
+          (marker >= 0xcd && marker <= 0xcf)
+        ) {
+          const height = buf.readUInt16BE(offset + 5);
+          const width = buf.readUInt16BE(offset + 7);
+          if (width > 0 && height > 0) return { width, height };
+          return null;
+        }
+        offset += 2 + segLen;
+      }
+      return null;
+    }
+    if (mimeType === 'image/webp' && buf.length >= 30) {
+      if (buf.subarray(0, 4).toString('ascii') !== 'RIFF' || buf.subarray(8, 12).toString('ascii') !== 'WEBP') {
+        return null;
+      }
+      const chunk = buf.subarray(12, 16).toString('ascii');
+      if (chunk === 'VP8X') {
+        const width = 1 + buf.readUIntLE(24, 3);
+        const height = 1 + buf.readUIntLE(27, 3);
+        if (width > 0 && height > 0) return { width, height };
+      } else if (chunk === 'VP8 ' && buf[23] === 0x9d && buf[24] === 0x01 && buf[25] === 0x2a) {
+        const width = buf.readUInt16LE(26) & 0x3fff;
+        const height = buf.readUInt16LE(28) & 0x3fff;
+        if (width > 0 && height > 0) return { width, height };
+      } else if (chunk === 'VP8L' && buf[20] === 0x2f) {
+        const b1 = buf[21];
+        const b2 = buf[22];
+        const b3 = buf[23];
+        const b4 = buf[24];
+        const width = 1 + (((b2 & 0x3f) << 8) | b1);
+        const height = 1 + (((b4 & 0x0f) << 10) | (b3 << 2) | ((b2 & 0xc0) >> 6));
+        if (width > 0 && height > 0) return { width, height };
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveInvitationOgMedia(inv) {
+  if (!inv || !inv.id || !inv.ownerId) return null;
+  let mediaDoc = null;
+  const coverUrl = String(inv.coverPhotoUrl || '').trim();
+  if (coverUrl.startsWith('/api/media/')) {
+    const mediaId = coverUrl.slice('/api/media/'.length).split('?')[0];
+    if (/^[a-zA-Z0-9_-]{1,128}$/.test(mediaId)) {
+      const snap = await db.collection('invitation_media').doc(mediaId).get();
+      if (snap.exists) {
+        const data = snap.data() || {};
+        if (data.ownerId === inv.ownerId && data.invitationId === inv.id) {
+          mediaDoc = { id: snap.id, ...data };
+        }
+      }
+    }
+  }
+  if (!mediaDoc) {
+    const snap = await db.collection('invitation_media').where('invitationId', '==', inv.id).get();
+    const galleryDocs = snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() || {}) }))
+      .filter((m) => m.ownerId === inv.ownerId && m.kind === 'gallery')
+      .sort((a, b) => (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0));
+    if (galleryDocs.length > 0) {
+      mediaDoc = galleryDocs[0];
+    }
+  }
+  if (!mediaDoc) return null;
+
+  const allowedMimes = new Set(['image/webp', 'image/jpeg', 'image/png']);
+  const mimeType = allowedMimes.has(mediaDoc.mimeType) ? mediaDoc.mimeType : 'image/jpeg';
+  const ext = mimeType === 'image/png' ? 'png' : mimeType === 'image/webp' ? 'webp' : 'jpg';
+  const rawBase64 = typeof mediaDoc.dataBase64 === 'string'
+    ? mediaDoc.dataBase64.replace(/^data:image\/[a-z+]+;base64,/, '')
+    : '';
+  if (!rawBase64) return null;
+  const buf = Buffer.from(rawBase64, 'base64');
+  if (buf.length === 0) return null;
+  const dims = parseImageDimensions(buf, mimeType);
+  return {
+    id: mediaDoc.id,
+    mimeType,
+    ext,
+    buf,
+    width: dims?.width || null,
+    height: dims?.height || null,
+  };
+}
+
 function buildPublicSummary(inv) {
   const ed = inv.eventData || {};
   const cat = inv.category || 'custom';
@@ -485,16 +614,30 @@ function buildPublicSummary(inv) {
     const groom = ed.groomName || '';
     const bride = ed.brideName || '';
     if (groom && bride) {
-      return `Undangan pernikahan ${groom} & ${bride}. ${ed.receptionDate || ed.date || ''} ${ed.venueName || ''}`.trim();
+      return [
+        `Undangan pernikahan ${groom} & ${bride}`,
+        formatDateIdServer(ed.receptionDate || ed.date || ''),
+        ed.venueName || '',
+      ]
+        .filter(Boolean)
+        .join(' • ')
+        .slice(0, 180);
     }
   }
   if (cat === 'khitanan' && ed.childName) {
-    return `Undangan khitanan ${ed.childName}. ${ed.date || ''} ${ed.venueName || ''}`.trim();
+    return [
+      `Undangan khitanan ${ed.childName}`,
+      formatDateIdServer(ed.date || ''),
+      ed.venueName || '',
+    ]
+      .filter(Boolean)
+      .join(' • ')
+      .slice(0, 180);
   }
   const host = ed.hostName || ed.organizerName || ed.familyName || '';
-  return [inv.title, host ? `oleh ${host}` : '', ed.date || '', ed.venueName || '']
+  return [inv.title, host ? `oleh ${host}` : '', formatDateIdServer(ed.date || ''), ed.venueName || '']
     .filter(Boolean)
-    .join(' — ')
+    .join(' • ')
     .slice(0, 180);
 }
 
@@ -1096,32 +1239,24 @@ app.get('/api/og/:slug', async (req, res) => {
   };
 
   try {
-    const slug = normalizeSlug(req.params.slug);
+    const rawSlugParam = String(req.params.slug || '').replace(/\.(jpe?g|png|webp)$/i, '');
+    const slug = normalizeSlug(rawSlugParam);
     if (!isValidSlug(slug)) return sendFallback();
     const inv = await resolveInvitationBySlug(slug);
-    if (!inv || inv.status !== 'published' || inv.archivedByAdmin === true || !inv.coverPhotoUrl || !(await isOwnerActive(inv.ownerId))) {
+    if (!inv || inv.status !== 'published' || inv.archivedByAdmin === true || !(await isOwnerActive(inv.ownerId))) {
       return sendFallback();
     }
 
-    const coverUrl = String(inv.coverPhotoUrl);
-    if (coverUrl.startsWith('/api/media/')) {
-      const mediaId = coverUrl.slice('/api/media/'.length).split('?')[0];
-      if (!/^[a-zA-Z0-9_-]{1,128}$/.test(mediaId)) return sendFallback();
-      const mediaDoc = await db.collection('invitation_media').doc(mediaId).get();
-      if (!mediaDoc.exists) return sendFallback();
-      const media = mediaDoc.data();
-      if (media.ownerId !== inv.ownerId || media.invitationId !== inv.id) {
-        return sendFallback();
-      }
-      const allowedMimes = new Set(['image/webp', 'image/jpeg', 'image/png']);
-      const mimeType = allowedMimes.has(media.mimeType) ? media.mimeType : 'image/jpeg';
-      const rawBase64 = typeof media.dataBase64 === 'string'
-        ? media.dataBase64.replace(/^data:image\/[a-z+]+;base64,/, '')
-        : '';
-      const buf = Buffer.from(rawBase64, 'base64');
-      res.setHeader('Content-Type', mimeType);
-      res.setHeader('Cache-Control', 'public, max-age=300, must-revalidate');
-      return res.send(buf);
+    const ogMedia = await resolveInvitationOgMedia(inv);
+    if (ogMedia) {
+      const isImmutable = typeof req.query.v === 'string' && req.query.v === ogMedia.id;
+      res.setHeader('Content-Type', ogMedia.mimeType);
+      res.setHeader('Content-Length', String(ogMedia.buf.length));
+      res.setHeader(
+        'Cache-Control',
+        isImmutable ? 'public, max-age=86400, immutable' : 'public, max-age=300, must-revalidate'
+      );
+      return res.send(ogMedia.buf);
     }
 
     // Do not 302-redirect unvalidated external URLs from /api/og/:slug
@@ -3027,6 +3162,9 @@ function readIndexHtml() {
 
 function injectOgMeta(html, meta) {
   const robotsValue = meta.robots || 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1';
+  const ogTitle = meta.ogTitle || meta.title;
+  const imageUrl = String(meta.image || '');
+  const isSecureImage = imageUrl.startsWith('https://');
   const jsonLdScript = meta.jsonLd
     ? `<script type="application/ld+json">${JSON.stringify(meta.jsonLd).replace(/</g, '\\u003c')}</script>`
     : '';
@@ -3039,14 +3177,20 @@ function injectOgMeta(html, meta) {
     `<meta property="og:site_name" content="e-invitation" />`,
     `<meta property="og:locale" content="id_ID" />`,
     `<meta property="og:type" content="website" />`,
-    `<meta property="og:title" content="${escapeHtml(meta.title)}" />`,
+    `<meta property="og:title" content="${escapeHtml(ogTitle)}" />`,
     `<meta property="og:description" content="${escapeHtml(meta.description)}" />`,
-    `<meta property="og:image" content="${escapeHtml(meta.image)}" />`,
+    `<meta property="og:image" content="${escapeHtml(imageUrl)}" />`,
+    isSecureImage ? `<meta property="og:image:secure_url" content="${escapeHtml(imageUrl)}" />` : '',
+    meta.imageType ? `<meta property="og:image:type" content="${escapeHtml(meta.imageType)}" />` : '',
+    meta.imageWidth ? `<meta property="og:image:width" content="${escapeHtml(String(meta.imageWidth))}" />` : '',
+    meta.imageHeight ? `<meta property="og:image:height" content="${escapeHtml(String(meta.imageHeight))}" />` : '',
+    meta.imageAlt ? `<meta property="og:image:alt" content="${escapeHtml(meta.imageAlt)}" />` : '',
     meta.url ? `<meta property="og:url" content="${escapeHtml(meta.url)}" />` : '',
     `<meta name="twitter:card" content="summary_large_image" />`,
-    `<meta name="twitter:title" content="${escapeHtml(meta.title)}" />`,
+    `<meta name="twitter:title" content="${escapeHtml(ogTitle)}" />`,
     `<meta name="twitter:description" content="${escapeHtml(meta.description)}" />`,
-    `<meta name="twitter:image" content="${escapeHtml(meta.image)}" />`,
+    `<meta name="twitter:image" content="${escapeHtml(imageUrl)}" />`,
+    meta.imageAlt ? `<meta name="twitter:image:alt" content="${escapeHtml(meta.imageAlt)}" />` : '',
     jsonLdScript,
     '<!-- OG_META_END -->',
   ]
@@ -3121,10 +3265,37 @@ app.get('/:slug', async (req, res, next) => {
       );
     }
 
-    const toName = asString(req.query.to, 80);
-    const title = toName ? `e-invitation | ${inv.title} (Untuk ${toName})` : `e-invitation | ${inv.title}`;
+    let guestName = asString(req.query.to, 80);
+    if (!guestName) {
+      const rawCode = asString(req.query.code, 32);
+      if (rawCode && /^[A-Za-z0-9_-]{3,32}$/.test(rawCode)) {
+        const gDoc = await db.collection('guests').doc(`${inv.id}_${rawCode.toUpperCase()}`).get();
+        if (gDoc.exists && gDoc.data()?.invitationId === inv.id) {
+          guestName = asString(gDoc.data()?.guestName, 80);
+        }
+      }
+    }
+
+    const title = guestName ? `e-invitation | ${inv.title} (Untuk ${guestName})` : `e-invitation | ${inv.title}`;
+    const ogTitle = guestName ? `${inv.title} — Untuk ${guestName}` : inv.title;
     const description = buildPublicSummary(inv) || 'Buka undangan digital untuk melihat detail acara, lokasi, dan konfirmasi kehadiran.';
-    const ogImage = origin ? `${origin}/api/og/${encodeURIComponent(slug)}` : `/api/og/${encodeURIComponent(slug)}`;
+    const ogMedia = await resolveInvitationOgMedia(inv);
+    let ogImage = `${origin}/og-default.png`;
+    let imageType = 'image/png';
+    let imageWidth = 1200;
+    let imageHeight = 630;
+    if (ogMedia) {
+      ogImage = `${origin}/api/og/${encodeURIComponent(slug)}.${ogMedia.ext}?v=${encodeURIComponent(ogMedia.id)}`;
+      imageType = ogMedia.mimeType;
+      imageWidth = ogMedia.width;
+      imageHeight = ogMedia.height;
+    } else if (inv.coverPhotoUrl && isHttpsUrl(inv.coverPhotoUrl)) {
+      ogImage = inv.coverPhotoUrl;
+      imageType = '';
+      imageWidth = null;
+      imageHeight = null;
+    }
+
     const canonical = `${CANONICAL_BASE_URL}/${encodeURIComponent(slug)}`;
     const ed = inv.eventData || {};
     const startDate = asString(ed.receptionDate || ed.date || ed.akadDate || '', 40);
@@ -3151,8 +3322,13 @@ app.get('/:slug', async (req, res, next) => {
     return res.send(
       injectOgMeta(baseHtml, {
         title,
+        ogTitle,
         description,
         image: ogImage,
+        imageType,
+        imageWidth,
+        imageHeight,
+        imageAlt: inv.title,
         url: canonical,
         canonical,
         robots: 'index, follow, max-image-preview:large',

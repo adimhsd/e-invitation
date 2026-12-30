@@ -130,7 +130,7 @@ export function CreateInvitationPage() {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const compressed = await compressImageFile(file);
+      const compressed = await compressImageFile(file, { preferJpeg: true });
       setCoverMedia({ mimeType: compressed.mimeType, dataBase64: compressed.dataBase64 });
       setCoverPreview(compressed.previewUrl);
       setExternalCoverUrl('');

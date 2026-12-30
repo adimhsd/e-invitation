@@ -36,8 +36,8 @@ import type {
   OrnamentKey,
   SectionKey,
 } from '../types/invitation';
-import { compressImageFile } from '../utils/imageCompress';
-import { slugifyText } from '../utils/whatsapp';
+import { compressImageFile, convertDataUrlToJpeg } from '../utils/imageCompress';
+import { formatDateId, slugifyText } from '../utils/whatsapp';
 import { InvitationRenderer } from '../components/InvitationRenderer';
 import { ShareModal } from '../components/ShareModal';
 import { InvitationStatusBadge } from '../components/StatusBadge';
@@ -56,6 +56,7 @@ export function EditInvitationPage() {
   const [fetching, setFetching] = useState(true);
   const [tab, setTab] = useState<EditorTab>('info');
   const [saving, setSaving] = useState(false);
+  const [optimizingCover, setOptimizingCover] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
 
   const [mediaDocs, setMediaDocs] = useState<InvitationMediaDoc[]>([]);
@@ -312,7 +313,7 @@ export function EditInvitationPage() {
     if (!file || !user) return;
     e.target.value = '';
     try {
-      const compressed = await compressImageFile(file);
+      const compressed = await compressImageFile(file, { preferJpeg: kind === 'cover' });
       const token = await getIdToken();
       const caption = kind === 'cover' ? 'Foto Utama' : `Foto ${galleryPreview.length + 1}`;
       const sortOrder = kind === 'cover' ? 0 : galleryPreview.length + 1;
@@ -340,6 +341,44 @@ export function EditInvitationPage() {
       showToast(`Foto diunggah (${compressed.sizeKB} KB).`, 'success');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Gagal mengunggah foto.', 'error');
+    }
+  };
+
+  const handleOptimizeCoverForWhatsapp = async () => {
+    if (isLocked || !coverMediaDoc || !resolvedCoverPreview) return;
+    setOptimizingCover(true);
+    try {
+      const oldId = coverMediaDoc.id;
+      const converted = await convertDataUrlToJpeg(resolvedCoverPreview);
+      const token = await getIdToken();
+      const resp = await fetch(`/api/invitations/${encodeURIComponent(inv.id)}/media`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          kind: 'cover',
+          mimeType: converted.mimeType,
+          dataBase64: converted.dataBase64,
+          caption: 'Foto Utama',
+          sortOrder: 0,
+          setAsCover: true,
+        }),
+      });
+      const json = await resp.json();
+      if (!resp.ok) throw new Error(json.error || 'Gagal mengoptimalkan foto utama.');
+
+      const newMedia = json.media as InvitationMediaDoc;
+      setMediaDocs((prev) => [...prev.filter((m) => m.id !== oldId), newMedia]);
+      setInv((prev) => (prev ? { ...prev, coverPhotoUrl: json.url } : prev));
+      // Best-effort cleanup of old WebP cover document
+      deleteDoc(doc(db, 'invitation_media', oldId)).catch(() => {});
+      showToast('Foto utama dioptimalkan ke JPEG agar tampil di preview WhatsApp.', 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal mengoptimalkan foto utama.', 'error');
+    } finally {
+      setOptimizingCover(false);
     }
   };
 
@@ -732,6 +771,80 @@ export function EditInvitationPage() {
                   onChange={(e) => setInv({ ...inv, coverPhotoUrl: e.target.value })}
                   placeholder="Atau tempel URL eksternal https://..."
                 />
+
+                {coverMediaDoc?.mimeType === 'image/webp' && !isLocked && (
+                  <div
+                    style={{
+                      marginTop: '0.6rem',
+                      padding: '0.65rem 0.75rem',
+                      borderRadius: '8px',
+                      border: '1px solid var(--accent-amber)',
+                      backgroundColor: 'rgba(245, 194, 17, 0.1)',
+                      fontSize: '0.78rem',
+                      lineHeight: 1.45,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '0.45rem',
+                    }}
+                  >
+                    <span>
+                      Foto utama saat ini berformat <strong>WebP</strong>. Crawler WhatsApp sering tidak menampilkan gambar WebP pada preview link.
+                    </span>
+                    <button
+                      type="button"
+                      disabled={optimizingCover}
+                      onClick={handleOptimizeCoverForWhatsapp}
+                      className="yaru-btn-primary"
+                      style={{ alignSelf: 'flex-start', fontSize: '0.76rem', padding: '0.35rem 0.7rem' }}
+                    >
+                      {optimizingCover ? 'Mengoptimalkan...' : 'Optimalkan ke JPEG untuk WhatsApp'}
+                    </button>
+                  </div>
+                )}
+
+                <div
+                  style={{
+                    marginTop: '0.75rem',
+                    borderRadius: '10px',
+                    border: '1px solid var(--border-subtle)',
+                    overflow: 'hidden',
+                    backgroundColor: 'var(--bg-elevated)',
+                  }}
+                >
+                  <div
+                    className="font-mono-yaru"
+                    style={{
+                      fontSize: '0.68rem',
+                      color: 'var(--text-muted)',
+                      padding: '0.35rem 0.65rem',
+                      borderBottom: '1px solid var(--border-subtle)',
+                    }}
+                  >
+                    Pratinjau Link WhatsApp (Open Graph)
+                  </div>
+                  <img
+                    src={resolvedCoverPreview || galleryPreview[0]?.url || '/og-default.png'}
+                    alt="Pratinjau Open Graph"
+                    style={{ width: '100%', maxHeight: '150px', objectFit: 'cover', display: 'block' }}
+                  />
+                  <div style={{ padding: '0.55rem 0.7rem', display: 'flex', flexDirection: 'column', gap: '0.18rem' }}>
+                    <div style={{ fontSize: '0.84rem', fontWeight: 700, color: 'var(--text-primary)' }}>
+                      {inv.title}
+                    </div>
+                    <div style={{ fontSize: '0.74rem', color: 'var(--text-secondary)', lineHeight: 1.35 }}>
+                      {[
+                        catDef.label,
+                        formatDateId(inv.category === 'wedding' ? inv.eventData.receptionDate || inv.eventData.date : inv.eventData.date),
+                        inv.eventData.venueName || '',
+                      ]
+                        .filter(Boolean)
+                        .join(' • ')}
+                    </div>
+                    <div className="font-mono-yaru" style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>
+                      e-invitation.cloud.run/{inv.slug}
+                    </div>
+                  </div>
+                </div>
               </div>
 
               <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: '0.9rem' }}>
