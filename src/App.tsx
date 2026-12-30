@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect } from 'react';
+import { Component, lazy, Suspense, useEffect, type ComponentType, type ErrorInfo, type ReactNode } from 'react';
 import { BrowserRouter, Outlet, Route, Routes, useLocation } from 'react-router-dom';
 import { ThemeProvider } from './context/ThemeContext';
 import { ToastProvider } from './context/ToastContext';
@@ -7,17 +7,89 @@ import { Navbar } from './components/Navbar';
 import { Footer } from './components/Footer';
 import { LandingPage } from './pages/LandingPage';
 
-const AuthPage = lazy(() => import('./pages/AuthPage').then((m) => ({ default: m.AuthPage })));
-const DashboardPage = lazy(() => import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage })));
-const InvitationsListPage = lazy(() => import('./pages/InvitationsListPage').then((m) => ({ default: m.InvitationsListPage })));
-const CreateInvitationPage = lazy(() => import('./pages/CreateInvitationPage').then((m) => ({ default: m.CreateInvitationPage })));
-const EditInvitationPage = lazy(() => import('./pages/EditInvitationPage').then((m) => ({ default: m.EditInvitationPage })));
-const GuestsPage = lazy(() => import('./pages/GuestsPage').then((m) => ({ default: m.GuestsPage })));
-const RsvpWishesPage = lazy(() => import('./pages/RsvpWishesPage').then((m) => ({ default: m.RsvpWishesPage })));
-const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
-const PreviewInvitationPage = lazy(() => import('./pages/PreviewInvitationPage').then((m) => ({ default: m.PreviewInvitationPage })));
-const PublicInvitationPage = lazy(() => import('./pages/PublicInvitationPage').then((m) => ({ default: m.PublicInvitationPage })));
-const AdminDashboardPage = lazy(() => import('./pages/AdminDashboardPage').then((m) => ({ default: m.AdminDashboardPage })));
+const CHUNK_RELOAD_KEY = 'e_inv_chunk_reload_at';
+
+function lazyWithRetry<T extends ComponentType<any>>(
+  factory: () => Promise<{ default: T }>
+) {
+  return lazy(() =>
+    factory().catch((err) => {
+      try {
+        const last = Number(sessionStorage.getItem(CHUNK_RELOAD_KEY) || 0);
+        if (Date.now() - last > 15000) {
+          sessionStorage.setItem(CHUNK_RELOAD_KEY, String(Date.now()));
+          window.location.reload();
+          return new Promise<{ default: T }>(() => {});
+        }
+      } catch {
+        // fallback to rethrow so ErrorBoundary displays recovery UI
+      }
+      throw err;
+    })
+  );
+}
+
+interface RouteErrorBoundaryProps {
+  children: ReactNode;
+}
+
+interface RouteErrorBoundaryState {
+  hasError: boolean;
+}
+
+class RouteErrorBoundary extends Component<RouteErrorBoundaryProps, RouteErrorBoundaryState> {
+  state: RouteErrorBoundaryState = { hasError: false };
+
+  static getDerivedStateFromError(): RouteErrorBoundaryState {
+    return { hasError: true };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error('Route error boundary caught:', error, info);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div style={{ maxWidth: '500px', margin: '3.5rem auto', padding: '0 1rem' }}>
+          <div className="yaru-card" style={{ padding: '2rem', textAlign: 'center' }}>
+            <h1 style={{ margin: '0 0 0.5rem', fontSize: '1.25rem', fontWeight: 700 }}>
+              Terjadi Gangguan Memuat Halaman
+            </h1>
+            <p style={{ margin: '0 0 1.25rem', color: 'var(--text-secondary)', fontSize: '0.9rem', lineHeight: 1.5 }}>
+              Aplikasi mungkin baru saja diperbarui. Muat ulang halaman untuk mengambil versi terbaru.
+            </p>
+            <div style={{ display: 'flex', gap: '0.6rem', justifyContent: 'center', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="yaru-btn-primary"
+                onClick={() => window.location.reload()}
+              >
+                Muat Ulang Halaman
+              </button>
+              <a href="/" className="yaru-btn-secondary" style={{ textDecoration: 'none' }}>
+                Kembali ke Beranda
+              </a>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+const AuthPage = lazyWithRetry(() => import('./pages/AuthPage').then((m) => ({ default: m.AuthPage })));
+const DashboardPage = lazyWithRetry(() => import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage })));
+const InvitationsListPage = lazyWithRetry(() => import('./pages/InvitationsListPage').then((m) => ({ default: m.InvitationsListPage })));
+const CreateInvitationPage = lazyWithRetry(() => import('./pages/CreateInvitationPage').then((m) => ({ default: m.CreateInvitationPage })));
+const EditInvitationPage = lazyWithRetry(() => import('./pages/EditInvitationPage').then((m) => ({ default: m.EditInvitationPage })));
+const GuestsPage = lazyWithRetry(() => import('./pages/GuestsPage').then((m) => ({ default: m.GuestsPage })));
+const RsvpWishesPage = lazyWithRetry(() => import('./pages/RsvpWishesPage').then((m) => ({ default: m.RsvpWishesPage })));
+const SettingsPage = lazyWithRetry(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
+const PreviewInvitationPage = lazyWithRetry(() => import('./pages/PreviewInvitationPage').then((m) => ({ default: m.PreviewInvitationPage })));
+const PublicInvitationPage = lazyWithRetry(() => import('./pages/PublicInvitationPage').then((m) => ({ default: m.PublicInvitationPage })));
+const AdminDashboardPage = lazyWithRetry(() => import('./pages/AdminDashboardPage').then((m) => ({ default: m.AdminDashboardPage })));
 
 const PageFallback = (
   <div style={{ padding: '3rem 1rem', textAlign: 'center', color: 'var(--text-muted)' }}>
@@ -82,16 +154,28 @@ function ScrollManager() {
 }
 
 function ShellLayout() {
+  const { pathname } = useLocation();
   return (
     <div style={{ display: 'flex', flexDirection: 'column', minHeight: '100vh' }}>
       <Navbar />
       <main style={{ flex: 1 }}>
-        <Suspense fallback={PageFallback}>
-          <Outlet />
-        </Suspense>
+        <RouteErrorBoundary key={pathname}>
+          <Suspense fallback={PageFallback}>
+            <Outlet />
+          </Suspense>
+        </RouteErrorBoundary>
       </main>
       <Footer />
     </div>
+  );
+}
+
+function StandaloneRoute({ children }: { children: ReactNode }) {
+  const { pathname } = useLocation();
+  return (
+    <RouteErrorBoundary key={pathname}>
+      <Suspense fallback={PageFallback}>{children}</Suspense>
+    </RouteErrorBoundary>
   );
 }
 
@@ -119,17 +203,17 @@ export function App() {
               <Route
                 path="/preview/:id"
                 element={
-                  <Suspense fallback={PageFallback}>
+                  <StandaloneRoute>
                     <PreviewInvitationPage />
-                  </Suspense>
+                  </StandaloneRoute>
                 }
               />
               <Route
                 path="/:slug"
                 element={
-                  <Suspense fallback={PageFallback}>
+                  <StandaloneRoute>
                     <PublicInvitationPage />
-                  </Suspense>
+                  </StandaloneRoute>
                 }
               />
             </Routes>

@@ -3002,6 +3002,14 @@ app.get('/sitemap.xml', async (req, res) => {
   }
 });
 
+const distAssetsDir = path.join(distDir, 'assets');
+if (fs.existsSync(distAssetsDir)) {
+  app.use('/assets', express.static(distAssetsDir, { index: false, maxAge: '1y', immutable: true }));
+}
+app.get('/assets/*', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  return res.status(404).type('text/plain').send('Asset not found');
+});
 if (fs.existsSync(publicDir)) {
   app.use(express.static(publicDir, { index: false, maxAge: '1h' }));
 }
@@ -3072,6 +3080,7 @@ app.get('/:slug', async (req, res, next) => {
     const baseHtml = readIndexHtml();
 
     if (!inv) {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       return res.status(404).send(
         injectOgMeta(baseHtml, {
           title: 'e-invitation | Undangan Tidak Ditemukan',
@@ -3084,6 +3093,7 @@ app.get('/:slug', async (req, res, next) => {
     }
 
     if (inv.status === 'archived' || inv.archivedByAdmin === true || inv.status === 'expired') {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       return res.status(410).send(
         injectOgMeta(baseHtml, {
           title: 'e-invitation | Undangan Tidak Aktif',
@@ -3099,6 +3109,7 @@ app.get('/:slug', async (req, res, next) => {
     }
 
     if (inv.status !== 'published' || !(await isOwnerActive(inv.ownerId))) {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       return res.status(404).send(
         injectOgMeta(baseHtml, {
           title: 'e-invitation | Undangan Tidak Ditemukan',
@@ -3136,6 +3147,7 @@ app.get('/:slug', async (req, res, next) => {
       };
     }
 
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     return res.send(
       injectOgMeta(baseHtml, {
         title,
@@ -3169,6 +3181,7 @@ function getPrivateRouteTitle(reqPath) {
 }
 
 app.get('*', (req, res) => {
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
   if (req.path === '/') {
     return res.send(readIndexHtml());
   }

@@ -14,7 +14,7 @@ import {
   ArrowDown,
   Globe,
 } from 'lucide-react';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import { db } from '../firebase';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { getCategoryDef } from '../config/categories';
@@ -93,7 +93,10 @@ export function EditInvitationPage() {
           );
         }
       } catch (err) {
-        handleFirestoreError(err, OperationType.GET, `invitations/${id}`);
+        console.error('Load invitation error:', err);
+        if (active) {
+          showToast('Gagal memuat data undangan. Silakan muat ulang halaman.', 'error');
+        }
       } finally {
         if (active) setFetching(false);
       }

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'e-invitation-shell-v1';
+const CACHE_NAME = 'e-invitation-shell-v2';
 const PRECACHE_URLS = [
   '/offline.html',
   '/manifest.webmanifest',
@@ -34,7 +34,6 @@ self.addEventListener('activate', (event) => {
 
 function isStaticAsset(pathname) {
   return (
-    pathname.startsWith('/assets/') ||
     pathname.startsWith('/icons/') ||
     pathname.startsWith('/favicon') ||
     pathname === '/og-default.png' ||
@@ -56,9 +55,10 @@ self.addEventListener('fetch', (event) => {
   // Never intercept cross-origin requests (Firebase Auth, Firestore, Fonts, etc.)
   if (url.origin !== self.location.origin) return;
 
-  // Never intercept APIs, Firebase reserved routes, or crawler files
+  // Never intercept APIs, hashed build assets, Firebase reserved routes, or crawler files
   if (
     url.pathname.startsWith('/api/') ||
+    url.pathname.startsWith('/assets/') ||
     url.pathname.startsWith('/__/') ||
     url.pathname === '/robots.txt' ||
     url.pathname === '/sitemap.xml' ||
@@ -80,7 +80,8 @@ self.addEventListener('fetch', (event) => {
         const cached = await cache.match(request);
         const networkPromise = fetch(request)
           .then((res) => {
-            if (res && res.ok && res.type === 'basic') {
+            const ct = res.headers.get('content-type') || '';
+            if (res && res.ok && res.type === 'basic' && !ct.includes('text/html')) {
               cache.put(request, res.clone());
             }
             return res;
