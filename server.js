@@ -879,6 +879,134 @@ app.get('/api/public/templates', async (req, res) => {
   }
 });
 
+const MUSIC_CATALOG_URL =
+  process.env.MUSIC_CATALOG_URL ||
+  'https://raw.githubusercontent.com/adimhsd/e-invitation-music/main/catalog.json';
+
+const DEFAULT_MUSIC_TRACKS = [
+  {
+    id: 'kenny-g-forever-in-love',
+    title: 'Forever in Love',
+    artist: 'Kenny G',
+    mood: 'Romantis & Hangat',
+    categories: ['wedding', 'tasyakuran', 'aqiqah', 'khitanan', 'custom'],
+    url: 'https://cdn.jsdelivr.net/gh/adimhsd/e-invitation-music@main/audio/kenny-g-forever-in-love.mp3',
+  },
+  {
+    id: 'kenny-g-first-love-piano',
+    title: 'First Love (Piano Instrumental)',
+    artist: 'Kenny G',
+    mood: 'Lembut & Elegan',
+    categories: ['wedding', 'aqiqah', 'tasyakuran', 'custom'],
+    url: 'https://cdn.jsdelivr.net/gh/adimhsd/e-invitation-music@main/audio/kenny-g-first-love-piano.mp3',
+  },
+  {
+    id: 'enya-kenny-g-relax-musica-romantica',
+    title: 'Relax (Musica Romantica)',
+    artist: 'Enya & Kenny G',
+    mood: 'Tenang & Syahdu',
+    categories: ['wedding', 'khitanan', 'tasyakuran', 'pengajian', 'halal_bihalal', 'custom'],
+    url: 'https://cdn.jsdelivr.net/gh/adimhsd/e-invitation-music@main/audio/enya-kenny-g-relax-musica-romantica.mp3',
+  },
+  {
+    id: 'kenny-g-love-songs',
+    title: 'Love Songs',
+    artist: 'Kenny G',
+    mood: 'Romantis Klasik',
+    categories: ['wedding', 'reunion', 'gathering', 'custom'],
+    url: 'https://cdn.jsdelivr.net/gh/adimhsd/e-invitation-music@main/audio/kenny-g-love-songs.mp3',
+  },
+  {
+    id: 'kenny-g-paradise',
+    title: 'Paradise',
+    artist: 'Kenny G',
+    mood: 'Ceria & Santai',
+    categories: ['birthday', 'gathering', 'reunion', 'wedding', 'custom'],
+    url: 'https://cdn.jsdelivr.net/gh/adimhsd/e-invitation-music@main/audio/kenny-g-paradise.mp3',
+  },
+  {
+    id: 'kenny-g-waiting-for-you',
+    title: 'Waiting for You',
+    artist: 'Kenny G',
+    mood: 'Mellow & Intim',
+    categories: ['wedding', 'reunion', 'custom'],
+    url: 'https://cdn.jsdelivr.net/gh/adimhsd/e-invitation-music@main/audio/kenny-g-waiting-for-you.mp3',
+  },
+  {
+    id: 'kenny-g-my-heart-will-go-on-instrumental',
+    title: 'My Heart Will Go On (Instrumental)',
+    artist: 'Kenny G',
+    mood: 'Sakral & Emosional',
+    categories: ['wedding', 'tasyakuran', 'custom'],
+    url: 'https://cdn.jsdelivr.net/gh/adimhsd/e-invitation-music@main/audio/kenny-g-my-heart-will-go-on-instrumental.mp3',
+  },
+];
+
+let musicCache = { tracks: DEFAULT_MUSIC_TRACKS, fetchedAt: 0 };
+const MUSIC_CACHE_TTL_MS = 5 * 60 * 1000;
+
+async function getCuratedMusicTracks() {
+  const now = Date.now();
+  if (musicCache.fetchedAt > 0 && now - musicCache.fetchedAt < MUSIC_CACHE_TTL_MS) {
+    return musicCache.tracks;
+  }
+  try {
+    const resp = await fetch(MUSIC_CATALOG_URL, {
+      signal: AbortSignal.timeout(4000),
+      headers: { Accept: 'application/json' },
+    });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const data = await resp.json();
+    const rawTracks = Array.isArray(data?.tracks) ? data.tracks : [];
+    const seen = new Set();
+    const sanitized = [];
+    for (const item of rawTracks) {
+      if (sanitized.length >= 100) break;
+      if (!item || typeof item !== 'object') continue;
+      const id = asString(item.id, 100);
+      const title = asString(item.title, 120);
+      const artist = asString(item.artist, 100) || 'Instrumental';
+      const mood = asString(item.mood, 80);
+      const url = asString(item.url, 500);
+      if (!id || !title || !isHttpsUrl(url) || seen.has(id)) continue;
+      seen.add(id);
+      const categories = Array.isArray(item.categories)
+        ? Array.from(new Set(item.categories.filter((c) => typeof c === 'string' && ALLOWED_CATEGORIES.has(c))))
+        : [];
+      sanitized.push({
+        id,
+        title,
+        artist,
+        ...(mood ? { mood } : {}),
+        categories,
+        url,
+      });
+    }
+    if (sanitized.length > 0) {
+      musicCache = { tracks: sanitized, fetchedAt: now };
+      return sanitized;
+    }
+    return musicCache.tracks;
+  } catch (err) {
+    console.warn('Fetch music catalog fallback:', err?.message || err);
+    return musicCache.tracks;
+  }
+}
+
+app.get('/api/public/music', async (req, res) => {
+  try {
+    if (!checkRateLimit(`pub-music:${getClientIp(req)}`, 180, 15 * 60 * 1000)) {
+      return res.status(429).json({ error: 'Terlalu banyak permintaan. Silakan coba beberapa saat lagi.' });
+    }
+    const tracks = await getCuratedMusicTracks();
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    return res.json({ tracks });
+  } catch (err) {
+    console.error('GET /api/public/music error:', err);
+    return res.json({ tracks: DEFAULT_MUSIC_TRACKS });
+  }
+});
+
 app.get('/api/public/invitations/:slug', async (req, res) => {
   try {
     const ip = getClientIp(req);

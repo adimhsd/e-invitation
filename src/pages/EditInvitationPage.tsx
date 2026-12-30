@@ -42,7 +42,7 @@ import { InvitationRenderer } from '../components/InvitationRenderer';
 import { ShareModal } from '../components/ShareModal';
 import { InvitationStatusBadge } from '../components/StatusBadge';
 import { GoogleGIcon } from '../components/GoogleGIcon';
-import { MusicUrlHelp } from '../components/MusicUrlHelp';
+import { MusicPicker } from '../components/MusicPicker';
 
 type EditorTab = 'info' | 'design' | 'media' | 'sections' | 'settings';
 
@@ -732,17 +732,14 @@ export function EditInvitationPage() {
                 )}
               </div>
 
-              <div>
-                <label style={{ display: 'block', fontSize: '0.78rem', marginBottom: '0.2rem' }}>URL Musik Latar (MP3 https://)</label>
-                <input
-                  type="url"
-                  className="yaru-input"
-                  value={inv.designSettings.musicUrl || ''}
-                  onChange={(e) => setInv({ ...inv, designSettings: { ...inv.designSettings, musicUrl: e.target.value } })}
-                  placeholder="https://files.catbox.moe/namafile.mp3"
-                />
-                <MusicUrlHelp url={inv.designSettings.musicUrl} />
-              </div>
+              <MusicPicker
+                value={inv.designSettings.musicUrl || ''}
+                onChange={(url) =>
+                  setInv({ ...inv, designSettings: { ...inv.designSettings, musicUrl: url } })
+                }
+                category={inv.category}
+                disabled={isLocked}
+              />
             </div>
           )}
 

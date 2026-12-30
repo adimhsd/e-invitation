@@ -25,7 +25,7 @@ import { compressImageFile } from '../utils/imageCompress';
 import { DEFAULT_WHATSAPP_MESSAGE, slugifyText } from '../utils/whatsapp';
 import { InvitationRenderer } from '../components/InvitationRenderer';
 import { OrnamentDivider } from '../components/Ornaments';
-import { MusicUrlHelp } from '../components/MusicUrlHelp';
+import { MusicPicker } from '../components/MusicPicker';
 
 export function CreateInvitationPage() {
   const [searchParams] = useSearchParams();
@@ -702,19 +702,11 @@ export function CreateInvitationPage() {
               />
             </div>
 
-            <div>
-              <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, marginBottom: '0.3rem' }}>
-                URL Musik Latar (Opsional, format MP3 https://)
-              </label>
-              <input
-                type="url"
-                className="yaru-input"
-                value={designSettings.musicUrl || ''}
-                onChange={(e) => setDesignSettings((d) => ({ ...d, musicUrl: e.target.value }))}
-                placeholder="https://files.catbox.moe/namafile.mp3"
-              />
-              <MusicUrlHelp url={designSettings.musicUrl} />
-            </div>
+            <MusicPicker
+              value={designSettings.musicUrl || ''}
+              onChange={(url) => setDesignSettings((d) => ({ ...d, musicUrl: url }))}
+              category={category}
+            />
 
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.55rem', paddingTop: '0.5rem', borderTop: '1px solid var(--border-subtle)' }}>
               <button type="button" className="yaru-btn-secondary" onClick={() => setStep(3)}>

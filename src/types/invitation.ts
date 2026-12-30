@@ -208,3 +208,12 @@ export interface PersonalizedGuest {
   attendanceStatus: GuestAttendanceStatus;
   numberOfGuests: number;
 }
+
+export interface MusicTrack {
+  id: string;
+  title: string;
+  artist: string;
+  mood?: string;
+  categories?: EventCategoryId[];
+  url: string;
+}
