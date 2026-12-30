@@ -53,14 +53,6 @@ interface InvitationRendererProps {
   onRsvpSubmitted?: (status: AttendanceStatus, count: number) => void;
 }
 
-function getCountdownTarget(category: EventCategoryId, ed: Record<string, string>): number | null {
-  const dateStr =
-    (category === 'wedding' ? ed.receptionDate || ed.akadDate : ed.date) || ed.date || '';
-  if (!dateStr) return null;
-  const parsed = Date.parse(`${dateStr}T09:00:00+07:00`);
-  return Number.isNaN(parsed) ? null : parsed;
-}
-
 function isLightColor(hex: string): boolean {
   const clean = (hex || '').replace('#', '');
   if (clean.length !== 6) return false;
@@ -70,10 +62,13 @@ function isLightColor(hex: string): boolean {
   return (r * 299 + g * 587 + b * 114) / 1000 > 155;
 }
 
+const EMPTY_GALLERY: GalleryItem[] = [];
+const EMPTY_WISHES: WishDoc[] = [];
+
 export function InvitationRenderer({
   invitation,
-  gallery = [],
-  wishes = [],
+  gallery = EMPTY_GALLERY,
+  wishes = EMPTY_WISHES,
   personalizedGuest,
   mode,
   embedded = false,
@@ -96,7 +91,13 @@ export function InvitationRenderer({
   const [playingMusic, setPlayingMusic] = useState(false);
 
   // Countdown state
-  const targetMs = useMemo(() => getCountdownTarget(invitation.category, ed), [invitation.category, ed]);
+  const rawCountdownDate =
+    (invitation.category === 'wedding' ? ed.receptionDate || ed.akadDate : ed.date) || ed.date || '';
+  const targetMs = useMemo(() => {
+    if (!rawCountdownDate) return null;
+    const parsed = Date.parse(`${rawCountdownDate}T09:00:00+07:00`);
+    return Number.isNaN(parsed) ? null : parsed;
+  }, [rawCountdownDate]);
   const [nowMs, setNowMs] = useState(Date.now());
   useEffect(() => {
     if (!targetMs) return;
@@ -125,15 +126,16 @@ export function InvitationRenderer({
   const [localWishes, setLocalWishes] = useState<WishDoc[]>(wishes);
 
   useEffect(() => {
-    setLocalWishes(wishes);
+    setLocalWishes((prev) => (prev.length === 0 && wishes.length === 0 ? prev : wishes));
   }, [wishes]);
 
+  const personalizedName = personalizedGuest?.guestName || '';
   useEffect(() => {
-    if (personalizedGuest?.guestName) {
-      setRsvpName((prev) => prev || personalizedGuest.guestName);
-      setWishName((prev) => prev || personalizedGuest.guestName);
+    if (personalizedName) {
+      setRsvpName((prev) => prev || personalizedName);
+      setWishName((prev) => prev || personalizedName);
     }
-  }, [personalizedGuest]);
+  }, [personalizedName]);
 
   const handleOpen = () => {
     setOpened(true);

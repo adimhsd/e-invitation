@@ -5,10 +5,17 @@ import { ArrowLeft, Globe, Copy } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
-import type { GalleryItem, InvitationDoc, InvitationMediaDoc } from '../types/invitation';
+import type { GalleryItem, InvitationDoc, InvitationMediaDoc, PersonalizedGuest } from '../types/invitation';
 import { InvitationRenderer } from '../components/InvitationRenderer';
 import { InvitationStatusBadge } from '../components/StatusBadge';
 import { GoogleGIcon } from '../components/GoogleGIcon';
+
+const PREVIEW_PERSONALIZED_GUEST: PersonalizedGuest = {
+  guestName: 'Bapak/Ibu Tamu Undangan',
+  guestCode: 'PREVIEW',
+  attendanceStatus: 'pending',
+  numberOfGuests: 0,
+};
 
 export function PreviewInvitationPage() {
   const { id } = useParams<{ id: string }>();
@@ -172,12 +179,7 @@ export function PreviewInvitationPage() {
           coverPhotoUrl: resolvedCover,
         }}
         gallery={gallery}
-        personalizedGuest={{
-          guestName: 'Bapak/Ibu Tamu Undangan',
-          guestCode: 'PREVIEW',
-          attendanceStatus: 'pending',
-          numberOfGuests: 0,
-        }}
+        personalizedGuest={PREVIEW_PERSONALIZED_GUEST}
       />
     </div>
   );
