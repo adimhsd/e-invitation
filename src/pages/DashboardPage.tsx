@@ -274,6 +274,7 @@ export function DashboardPage() {
         onClose={() => setShareTarget(null)}
         title={shareTarget?.title || ''}
         slug={shareTarget?.slug || ''}
+        status={shareTarget?.status}
         whatsappTemplate={shareTarget?.settings?.whatsappMessage || profile?.defaultWhatsappMessage}
       />
     </div>

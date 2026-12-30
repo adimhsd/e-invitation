@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { collection, doc, getDoc, getDocs, query, serverTimestamp, updateDoc, where } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, query, where } from 'firebase/firestore';
 import { ArrowLeft, Globe, Copy } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { useAuth } from '../context/AuthContext';
@@ -12,12 +12,13 @@ import { GoogleGIcon } from '../components/GoogleGIcon';
 
 export function PreviewInvitationPage() {
   const { id } = useParams<{ id: string }>();
-  const { user, loading, login } = useAuth();
+  const { user, loading, login, getIdToken } = useAuth();
   const { showToast } = useToast();
 
   const [inv, setInv] = useState<InvitationDoc | null>(null);
   const [mediaDocs, setMediaDocs] = useState<InvitationMediaDoc[]>([]);
   const [fetching, setFetching] = useState(true);
+  const [publishing, setPublishing] = useState(false);
 
   useEffect(() => {
     if (!user || !id) {
@@ -89,16 +90,31 @@ export function PreviewInvitationPage() {
     }));
 
   const handlePublish = async () => {
+    setPublishing(true);
     try {
-      await updateDoc(doc(db, 'invitations', inv.id), {
-        status: 'published',
-        publishedAt: inv.publishedAt || serverTimestamp(),
-        updatedAt: serverTimestamp(),
+      const token = await getIdToken();
+      const resp = await fetch(`/api/invitations/${encodeURIComponent(inv.id)}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ status: 'published' }),
       });
-      setInv({ ...inv, status: 'published' });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(json.error || 'Gagal mempublikasikan undangan.');
+      }
+      setInv({
+        ...inv,
+        status: 'published',
+        publishedAt: json.publishedAt ?? inv.publishedAt ?? new Date().toISOString(),
+      });
       showToast('Undangan telah dipublikasikan!', 'success');
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `invitations/${inv.id}`);
+      showToast(err instanceof Error ? err.message : 'Gagal mempublikasikan undangan.', 'error');
+    } finally {
+      setPublishing(false);
     }
   };
 
@@ -135,8 +151,8 @@ export function PreviewInvitationPage() {
             <Copy size={14} /> Salin Link
           </button>
           {inv.status === 'draft' && !inv.archivedByAdmin && (
-            <button type="button" onClick={handlePublish} className="yaru-btn-primary" style={{ fontSize: '0.8rem', padding: '0.35rem 0.75rem' }}>
-              <Globe size={14} /> Publikasikan
+            <button type="button" disabled={publishing} onClick={handlePublish} className="yaru-btn-primary" style={{ fontSize: '0.8rem', padding: '0.35rem 0.75rem' }}>
+              <Globe size={14} /> {publishing ? 'Memproses...' : 'Publikasikan'}
             </button>
           )}
         </div>

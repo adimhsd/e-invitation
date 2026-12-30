@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { collection, deleteDoc, doc, getDoc, onSnapshot, query, serverTimestamp, updateDoc, where } from 'firebase/firestore';
+import { collection, deleteDoc, doc, getDoc, onSnapshot, query, updateDoc, where } from 'firebase/firestore';
 import { ArrowLeft, Download, Trash2, Check, EyeOff, Search } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { useAuth } from '../context/AuthContext';
@@ -12,7 +12,7 @@ import { GoogleGIcon } from '../components/GoogleGIcon';
 
 export function RsvpWishesPage() {
   const { id } = useParams<{ id: string }>();
-  const { user, loading, login } = useAuth();
+  const { user, loading, login, getIdToken } = useAuth();
   const { showToast } = useToast();
 
   const [inv, setInv] = useState<InvitationDoc | null>(null);
@@ -129,14 +129,23 @@ export function RsvpWishesPage() {
     if (!inv) return;
     try {
       const nextSettings = { ...inv.settings, [field]: value };
-      await updateDoc(doc(db, 'invitations', inv.id), {
-        settings: nextSettings,
-        updatedAt: serverTimestamp(),
+      const token = await getIdToken();
+      const resp = await fetch(`/api/invitations/${encodeURIComponent(inv.id)}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ settings: nextSettings }),
       });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(json.error || 'Gagal memperbarui pengaturan buku tamu.');
+      }
       setInv({ ...inv, settings: nextSettings });
       showToast('Pengaturan buku tamu diperbarui.', 'success');
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `invitations/${inv.id}`);
+      showToast(err instanceof Error ? err.message : 'Gagal memperbarui pengaturan buku tamu.', 'error');
     }
   };
 
@@ -145,7 +154,8 @@ export function RsvpWishesPage() {
       await updateDoc(doc(db, 'wishes', w.id), { isApproved: !w.isApproved });
       showToast(!w.isApproved ? 'Ucapan disetujui & ditampilkan.' : 'Ucapan disembunyikan.', 'success');
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `wishes/${w.id}`);
+      console.error('Toggle wish approval error:', err);
+      showToast('Gagal memperbarui status ucapan. Pastikan undangan tidak dikunci.', 'error');
     }
   };
 
@@ -155,7 +165,8 @@ export function RsvpWishesPage() {
       await deleteDoc(doc(db, 'rsvps', r.id));
       showToast('Data RSVP dihapus.', 'info');
     } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `rsvps/${r.id}`);
+      console.error('Delete RSVP error:', err);
+      showToast('Gagal menghapus data RSVP. Pastikan undangan tidak dikunci.', 'error');
     }
   };
 
@@ -165,7 +176,8 @@ export function RsvpWishesPage() {
       await deleteDoc(doc(db, 'wishes', w.id));
       showToast('Ucapan dihapus.', 'info');
     } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `wishes/${w.id}`);
+      console.error('Delete wish error:', err);
+      showToast('Gagal menghapus ucapan. Pastikan undangan tidak dikunci.', 'error');
     }
   };
 

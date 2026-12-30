@@ -173,7 +173,8 @@ export function GuestsPage() {
       await deleteDoc(doc(db, 'guests', g.id));
       showToast('Tamu dihapus.', 'info');
     } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `guests/${g.id}`);
+      console.error('Delete guest error:', err);
+      showToast('Gagal menghapus tamu. Pastikan undangan tidak dikunci.', 'error');
     }
   };
 

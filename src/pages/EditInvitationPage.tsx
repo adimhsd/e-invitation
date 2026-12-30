@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { collection, deleteDoc, doc, getDoc, getDocs, query, serverTimestamp, updateDoc, where } from 'firebase/firestore';
+import { collection, deleteDoc, doc, getDoc, getDocs, query, where } from 'firebase/firestore';
 import {
   ArrowLeft,
   Save,
@@ -12,6 +12,7 @@ import {
   Trash2,
   ArrowUp,
   ArrowDown,
+  Globe,
 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { useAuth } from '../context/AuthContext';
@@ -152,7 +153,7 @@ export function EditInvitationPage() {
 
   const isLocked = Boolean(inv.archivedByAdmin || savedStatus === 'archived' || savedStatus === 'expired');
 
-  const handleSaveChanges = async () => {
+  const handleSaveChanges = async (overrideStatus?: InvitationStatus) => {
     if (isLocked) {
       showToast(
         inv.archivedByAdmin
@@ -162,6 +163,7 @@ export function EditInvitationPage() {
       );
       return;
     }
+    const targetStatus: InvitationStatus = overrideStatus ?? inv.status;
     const cleanTitle = inv.title.trim();
     if (!cleanTitle) {
       showToast('Judul undangan wajib diisi.', 'error');
@@ -201,9 +203,9 @@ export function EditInvitationPage() {
     setSaving(true);
     setSlugMsg('');
     try {
+      const token = await getIdToken();
       const cleanSlug = slugifyText(slugInput);
       if (cleanSlug !== inv.slug) {
-        const token = await getIdToken();
         const resp = await fetch('/api/slugs/claim', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
@@ -221,32 +223,72 @@ export function EditInvitationPage() {
         setSlugInput(cleanSlug);
       }
 
-      const payload: Record<string, unknown> = {
+      const payload = {
         title: cleanTitle.slice(0, 160),
-        slug: cleanSlug,
-        status: inv.status,
+        status: targetStatus,
         eventData: { ...inv.eventData, mapsUrl },
         designSettings: { ...inv.designSettings, musicUrl, backgroundImageUrl: bgUrl },
         sections: inv.sections.length ? inv.sections : DEFAULT_SECTION_ORDER,
         enabledSections: inv.enabledSections || DEFAULT_ENABLED_SECTIONS,
         settings: inv.settings,
         coverPhotoUrl,
-        updatedAt: serverTimestamp(),
       };
-      if (inv.status === 'published' && !inv.publishedAt) {
-        payload.publishedAt = serverTimestamp();
+      const patchResp = await fetch(`/api/invitations/${encodeURIComponent(inv.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify(payload),
+      });
+      const patchJson = await patchResp.json().catch(() => ({}));
+      if (!patchResp.ok) {
+        throw new Error(patchJson.error || 'Gagal menyimpan perubahan undangan.');
       }
-      await updateDoc(doc(db, 'invitations', inv.id), payload);
-      const refreshed = await getDoc(doc(db, 'invitations', inv.id));
-      if (refreshed.exists()) {
-        const data = { id: refreshed.id, ...(refreshed.data() as Omit<InvitationDoc, 'id'>) };
-        setInv(data);
-        setSavedStatus(data.status);
-        setSlugInput(data.slug);
+
+      const wasPublished = savedStatus === 'published';
+      const nextStatus: InvitationStatus = (patchJson.status as InvitationStatus) || targetStatus;
+      try {
+        const refreshed = await getDoc(doc(db, 'invitations', inv.id));
+        if (refreshed.exists()) {
+          const data = { id: refreshed.id, ...(refreshed.data() as Omit<InvitationDoc, 'id'>) };
+          setInv(data);
+          setSavedStatus(data.status);
+          setSlugInput(data.slug);
+        } else {
+          setInv((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  ...payload,
+                  slug: cleanSlug,
+                  status: nextStatus,
+                  publishedAt: patchJson.publishedAt ?? prev.publishedAt,
+                }
+              : prev
+          );
+          setSavedStatus(nextStatus);
+        }
+      } catch {
+        setInv((prev) =>
+          prev
+            ? {
+                ...prev,
+                ...payload,
+                slug: cleanSlug,
+                status: nextStatus,
+                publishedAt: patchJson.publishedAt ?? prev.publishedAt,
+              }
+            : prev
+        );
+        setSavedStatus(nextStatus);
       }
-      showToast('Perubahan undangan tersimpan!', 'success');
+
+      showToast(
+        nextStatus === 'published' && !wasPublished
+          ? 'Undangan berhasil dipublikasikan!'
+          : 'Perubahan undangan tersimpan!',
+        'success'
+      );
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `invitations/${inv.id}`);
+      showToast(err instanceof Error ? err.message : 'Gagal menyimpan perubahan undangan.', 'error');
     } finally {
       setSaving(false);
     }
@@ -312,12 +354,22 @@ export function EditInvitationPage() {
       await deleteDoc(doc(db, 'invitation_media', media.id));
       setMediaDocs((prev) => prev.filter((m) => m.id !== media.id));
       if (inv.coverPhotoUrl === `/api/media/${media.id}`) {
-        await updateDoc(doc(db, 'invitations', inv.id), { coverPhotoUrl: '', updatedAt: serverTimestamp() });
+        const token = await getIdToken();
+        const resp = await fetch(`/api/invitations/${encodeURIComponent(inv.id)}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ coverPhotoUrl: '' }),
+        });
+        if (!resp.ok) {
+          const json = await resp.json().catch(() => ({}));
+          throw new Error(json.error || 'Foto dihapus, tetapi gagal mengosongkan cover.');
+        }
         setInv((prev) => (prev ? { ...prev, coverPhotoUrl: '' } : prev));
       }
       showToast('Foto dihapus.', 'info');
     } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `invitation_media/${media.id}`);
+      console.error('Delete media error:', err);
+      showToast(err instanceof Error ? err.message : 'Gagal menghapus foto.', 'error');
     }
   };
 
@@ -418,7 +470,18 @@ export function EditInvitationPage() {
           <button type="button" onClick={() => setShareOpen(true)} className="yaru-btn-secondary" style={{ fontSize: '0.8rem', padding: '0.42rem 0.7rem' }}>
             <Share2 size={14} /> Bagikan
           </button>
-          <button type="button" disabled={saving || isLocked} onClick={handleSaveChanges} className="yaru-btn-primary" style={{ fontSize: '0.82rem', padding: '0.44rem 0.9rem' }}>
+          {!isLocked && savedStatus === 'draft' && (
+            <button type="button" disabled={saving} onClick={() => handleSaveChanges('published')} className="yaru-btn-primary" style={{ fontSize: '0.82rem', padding: '0.44rem 0.9rem' }}>
+              <Globe size={14} /> {saving ? 'Memproses...' : 'Publikasikan'}
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={saving || isLocked}
+            onClick={() => handleSaveChanges()}
+            className={!isLocked && savedStatus === 'draft' ? 'yaru-btn-secondary' : 'yaru-btn-primary'}
+            style={{ fontSize: '0.82rem', padding: '0.44rem 0.9rem' }}
+          >
             <Save size={14} /> {saving ? 'Menyimpan...' : 'Simpan'}
           </button>
         </div>
@@ -895,6 +958,7 @@ export function EditInvitationPage() {
         onClose={() => setShareOpen(false)}
         title={inv.title}
         slug={inv.slug}
+        status={savedStatus}
         whatsappTemplate={inv.settings.whatsappMessage || profile?.defaultWhatsappMessage}
       />
     </div>

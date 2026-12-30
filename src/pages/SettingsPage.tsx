@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { deleteUser } from 'firebase/auth';
 import { doc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import { Save, Trash2, AlertTriangle, LogOut } from 'lucide-react';
-import { auth, db, handleFirestoreError, OperationType } from '../firebase';
+import { auth, db } from '../firebase';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { GoogleGIcon } from '../components/GoogleGIcon';
@@ -59,7 +59,8 @@ export function SettingsPage() {
       await refreshProfile();
       showToast('Profil berhasil diperbarui.', 'success');
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}`);
+      console.error('Update profile error:', err);
+      showToast('Gagal menyimpan profil. Silakan coba lagi.', 'error');
     } finally {
       setSaving(false);
     }

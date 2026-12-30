@@ -1446,6 +1446,168 @@ app.post('/api/invitations', requireAuth, async (req, res) => {
   }
 });
 
+app.patch('/api/invitations/:id', requireAuth, async (req, res) => {
+  try {
+    if (!checkRateLimit(`inv-update:${req.user.uid}`, 60, 15 * 60 * 1000)) {
+      return res.status(429).json({ error: 'Terlalu sering memperbarui undangan. Mohon tunggu sebentar.' });
+    }
+    const id = asString(req.params.id, 128);
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(id)) {
+      return res.status(400).json({ error: 'ID undangan tidak valid.' });
+    }
+
+    const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+    const ALLOWED_STATUSES = new Set(['draft', 'published', 'archived', 'expired']);
+    const pendingUpdates = {};
+    let nextStatus = null;
+    let coverMediaId = null;
+
+    if (Object.prototype.hasOwnProperty.call(body, 'title')) {
+      const cleanTitle = asString(body.title, 160);
+      if (!cleanTitle) {
+        return res.status(400).json({ error: 'Judul undangan wajib diisi.' });
+      }
+      pendingUpdates.title = cleanTitle;
+    }
+
+    if (Object.prototype.hasOwnProperty.call(body, 'status')) {
+      const rawStatus = asString(body.status, 30);
+      if (!ALLOWED_STATUSES.has(rawStatus)) {
+        return res.status(400).json({ error: 'Status undangan tidak valid.' });
+      }
+      nextStatus = rawStatus;
+      pendingUpdates.status = rawStatus;
+    }
+
+    if (Object.prototype.hasOwnProperty.call(body, 'eventData')) {
+      const rawEvent = body.eventData && typeof body.eventData === 'object' && !Array.isArray(body.eventData)
+        ? body.eventData
+        : null;
+      if (!rawEvent) {
+        return res.status(400).json({ error: 'Data acara tidak valid.' });
+      }
+      if (typeof rawEvent.mapsUrl === 'string') {
+        const cleanMapsUrl = rawEvent.mapsUrl.trim();
+        if (cleanMapsUrl && !isGoogleMapsUrl(cleanMapsUrl)) {
+          return res.status(400).json({ error: 'Tautan Google Maps harus berupa URL https:// Google Maps yang valid.' });
+        }
+      }
+      pendingUpdates.eventData = sanitizeEventData(rawEvent);
+    }
+
+    if (Object.prototype.hasOwnProperty.call(body, 'designSettings')) {
+      const rawDesign = body.designSettings && typeof body.designSettings === 'object' && !Array.isArray(body.designSettings)
+        ? body.designSettings
+        : null;
+      if (!rawDesign) {
+        return res.status(400).json({ error: 'Pengaturan desain tidak valid.' });
+      }
+      if (typeof rawDesign.musicUrl === 'string') {
+        const cleanMusicUrl = rawDesign.musicUrl.trim();
+        if (cleanMusicUrl && !isHttpsUrl(cleanMusicUrl)) {
+          return res.status(400).json({ error: 'URL musik latar harus berupa https:// yang valid.' });
+        }
+      }
+      if (typeof rawDesign.backgroundImageUrl === 'string') {
+        const cleanBgUrl = rawDesign.backgroundImageUrl.trim();
+        if (cleanBgUrl && !isHttpsUrl(cleanBgUrl)) {
+          return res.status(400).json({ error: 'URL gambar latar harus berupa https:// yang valid.' });
+        }
+      }
+      pendingUpdates.designSettings = sanitizeDesignSettings(rawDesign);
+    }
+
+    if (Object.prototype.hasOwnProperty.call(body, 'sections')) {
+      pendingUpdates.sections = sanitizeSections(body.sections);
+    }
+
+    if (Object.prototype.hasOwnProperty.call(body, 'enabledSections')) {
+      pendingUpdates.enabledSections = sanitizeEnabledSections(body.enabledSections);
+    }
+
+    if (Object.prototype.hasOwnProperty.call(body, 'settings')) {
+      pendingUpdates.settings = sanitizeSettings(body.settings);
+    }
+
+    if (Object.prototype.hasOwnProperty.call(body, 'coverPhotoUrl')) {
+      const rawCover = asString(body.coverPhotoUrl, 2048);
+      if (rawCover === '') {
+        pendingUpdates.coverPhotoUrl = '';
+      } else if (isHttpsUrl(rawCover)) {
+        pendingUpdates.coverPhotoUrl = rawCover;
+      } else {
+        const mediaMatch = rawCover.match(/^\/api\/media\/([a-zA-Z0-9_-]{1,128})$/);
+        if (!mediaMatch) {
+          return res.status(400).json({ error: 'URL foto utama harus berupa tautan https:// atau foto yang diunggah.' });
+        }
+        coverMediaId = mediaMatch[1];
+        pendingUpdates.coverPhotoUrl = rawCover;
+      }
+    }
+
+    if (Object.keys(pendingUpdates).length === 0) {
+      return res.status(400).json({ error: 'Tidak ada perubahan yang dikirim.' });
+    }
+
+    const uid = req.user.uid;
+    let finalStatus = nextStatus;
+    let publishedAtIso = null;
+
+    await db.runTransaction(async (tx) => {
+      const userRef = db.collection('users').doc(uid);
+      const invRef = db.collection('invitations').doc(id);
+      const mediaRef = coverMediaId ? db.collection('invitation_media').doc(coverMediaId) : null;
+
+      const [userSnap, invSnap, mediaSnap] = await Promise.all([
+        tx.get(userRef),
+        tx.get(invRef),
+        mediaRef ? tx.get(mediaRef) : Promise.resolve(null),
+      ]);
+
+      if (!userSnap.exists || userSnap.data()?.isActive !== true) {
+        throw Object.assign(new Error('Profil akun belum aktif atau sedang dinonaktifkan oleh administrator.'), { status: 403 });
+      }
+      if (!invSnap.exists || invSnap.data()?.ownerId !== uid) {
+        throw Object.assign(new Error('Undangan tidak ditemukan atau tidak dapat diakses.'), { status: 404 });
+      }
+      const invData = invSnap.data() || {};
+      if (invData.archivedByAdmin === true) {
+        throw Object.assign(new Error('Undangan ini diarsipkan oleh administrator dan tidak dapat diubah.'), { status: 403 });
+      }
+      if (invData.status === 'archived' || invData.status === 'expired') {
+        throw Object.assign(new Error('Undangan yang sudah diarsipkan atau kedaluwarsa tidak dapat diubah.'), { status: 403 });
+      }
+      if (
+        coverMediaId &&
+        (!mediaSnap?.exists || mediaSnap.data()?.ownerId !== uid || mediaSnap.data()?.invitationId !== id)
+      ) {
+        throw Object.assign(new Error('Foto utama tidak valid atau bukan milik undangan ini.'), { status: 400 });
+      }
+
+      const now = FieldValue.serverTimestamp();
+      const updateFields = {
+        ...pendingUpdates,
+        updatedAt: now,
+      };
+      if (nextStatus === 'published' && !invData.publishedAt) {
+        updateFields.publishedAt = now;
+        publishedAtIso = new Date().toISOString();
+      } else {
+        publishedAtIso = toIso(invData.publishedAt);
+      }
+      finalStatus = nextStatus || invData.status || 'draft';
+
+      tx.update(invRef, updateFields);
+    });
+
+    return res.json({ ok: true, id, status: finalStatus, publishedAt: publishedAtIso });
+  } catch (err) {
+    const status = typeof err?.status === 'number' && err.status >= 400 && err.status < 500 ? err.status : 500;
+    console.error('PATCH /api/invitations/:id error:', err?.message || err);
+    return res.status(status).json({ error: status < 500 ? err.message : 'Gagal memperbarui undangan.' });
+  }
+});
+
 app.post('/api/invitations/:id/media', requireAuth, async (req, res) => {
   try {
     if (!checkRateLimit(`media-upload:${req.user.uid}`, 40, 15 * 60 * 1000)) {

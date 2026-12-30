@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { collection, doc, onSnapshot, query, serverTimestamp, updateDoc, where } from 'firebase/firestore';
+import { collection, onSnapshot, query, where } from 'firebase/firestore';
 import {
   Plus,
   Search,
@@ -93,17 +93,30 @@ export function InvitationsListPage() {
   const updateStatus = async (inv: InvitationDoc, nextStatus: InvitationStatus) => {
     setBusyId(inv.id);
     try {
-      const payload: Record<string, unknown> = {
-        status: nextStatus,
-        updatedAt: serverTimestamp(),
-      };
-      if (nextStatus === 'published' && !inv.publishedAt) {
-        payload.publishedAt = serverTimestamp();
+      const token = await getIdToken();
+      const resp = await fetch(`/api/invitations/${encodeURIComponent(inv.id)}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(json.error || 'Gagal memperbarui status undangan.');
       }
-      await updateDoc(doc(db, 'invitations', inv.id), payload);
-      showToast(`Status diubah menjadi ${nextStatus}.`, 'success');
+      const msg =
+        nextStatus === 'published'
+          ? 'Undangan berhasil dipublikasikan!'
+          : nextStatus === 'draft'
+            ? 'Undangan diubah menjadi draft.'
+            : nextStatus === 'archived'
+              ? 'Undangan diarsipkan.'
+              : `Status diubah menjadi ${nextStatus}.`;
+      showToast(msg, 'success');
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `invitations/${inv.id}`);
+      showToast(err instanceof Error ? err.message : 'Gagal memperbarui status undangan.', 'error');
     } finally {
       setBusyId(null);
     }
@@ -371,10 +384,32 @@ export function InvitationsListPage() {
                   <td className="font-mono-yaru" style={{ padding: '0.75rem 0.7rem' }}>{inv.viewsCount || 0}</td>
                   <td style={{ padding: '0.75rem 0.9rem', textAlign: 'right' }}>
                     <div style={{ display: 'inline-flex', gap: '0.35rem', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                      {!inv.archivedByAdmin && inv.status === 'draft' && (
+                        <button
+                          type="button"
+                          disabled={busyId === inv.id}
+                          onClick={() => updateStatus(inv, 'published')}
+                          className="yaru-btn-primary"
+                          style={{ fontSize: '0.75rem', padding: '0.3rem 0.55rem' }}
+                        >
+                          <Globe size={12} /> Publikasikan
+                        </button>
+                      )}
+                      {!inv.archivedByAdmin && inv.status === 'published' && (
+                        <button
+                          type="button"
+                          disabled={busyId === inv.id}
+                          onClick={() => updateStatus(inv, 'draft')}
+                          className="yaru-btn-secondary"
+                          style={{ fontSize: '0.75rem', padding: '0.3rem 0.55rem' }}
+                        >
+                          <FileText size={12} /> Jadikan Draft
+                        </button>
+                      )}
                       <Link to={`/dashboard/invitations/${inv.id}/edit`} className="yaru-btn-secondary" style={{ fontSize: '0.75rem', padding: '0.3rem 0.55rem', textDecoration: 'none' }}>Edit</Link>
                       <Link to={`/dashboard/invitations/${inv.id}/guests`} className="yaru-btn-secondary" style={{ fontSize: '0.75rem', padding: '0.3rem 0.55rem', textDecoration: 'none' }}>Tamu</Link>
                       <Link to={`/dashboard/invitations/${inv.id}/rsvp`} className="yaru-btn-secondary" style={{ fontSize: '0.75rem', padding: '0.3rem 0.55rem', textDecoration: 'none' }}>RSVP</Link>
-                      <button type="button" onClick={() => setShareTarget(inv)} className="yaru-btn-primary" style={{ fontSize: '0.75rem', padding: '0.3rem 0.55rem' }}>Bagikan</button>
+                      <button type="button" onClick={() => setShareTarget(inv)} className="yaru-btn-secondary" style={{ fontSize: '0.75rem', padding: '0.3rem 0.55rem' }}>Bagikan</button>
                       {!inv.archivedByAdmin && (
                         <button type="button" onClick={() => handleDelete(inv)} className="yaru-btn-danger" style={{ fontSize: '0.75rem', padding: '0.3rem 0.5rem' }}><Trash2 size={13} /></button>
                       )}
@@ -392,6 +427,7 @@ export function InvitationsListPage() {
         onClose={() => setShareTarget(null)}
         title={shareTarget?.title || ''}
         slug={shareTarget?.slug || ''}
+        status={shareTarget?.status}
         whatsappTemplate={shareTarget?.settings?.whatsappMessage || profile?.defaultWhatsappMessage}
       />
     </div>

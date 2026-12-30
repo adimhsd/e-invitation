@@ -1,18 +1,20 @@
 import { useState } from 'react';
-import { Copy, Check, Share2, X, ExternalLink } from 'lucide-react';
+import { Copy, Check, Share2, X, ExternalLink, AlertTriangle } from 'lucide-react';
 import { QrCodeBox } from './QrCodeBox';
 import { buildWhatsappShareUrl, buildWhatsappText } from '../utils/whatsapp';
 import { useToast } from '../context/ToastContext';
+import type { InvitationStatus } from '../types/invitation';
 
 interface ShareModalProps {
   open: boolean;
   onClose: () => void;
   title: string;
   slug: string;
+  status?: InvitationStatus;
   whatsappTemplate?: string;
 }
 
-export function ShareModal({ open, onClose, title, slug, whatsappTemplate }: ShareModalProps) {
+export function ShareModal({ open, onClose, title, slug, status, whatsappTemplate }: ShareModalProps) {
   const { showToast } = useToast();
   const [guestName, setGuestName] = useState('');
   const [copiedUrl, setCopiedUrl] = useState(false);
@@ -95,6 +97,34 @@ export function ShareModal({ open, onClose, title, slug, whatsappTemplate }: Sha
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+          {status && status !== 'published' && (
+            <div
+              role="alert"
+              style={{
+                display: 'flex',
+                gap: '0.55rem',
+                alignItems: 'flex-start',
+                padding: '0.7rem 0.85rem',
+                borderRadius: '8px',
+                border: '1px solid var(--accent-amber)',
+                backgroundColor: 'rgba(245, 194, 17, 0.12)',
+                color: 'var(--text-primary)',
+                fontSize: '0.82rem',
+                lineHeight: 1.45,
+              }}
+            >
+              <AlertTriangle size={16} style={{ color: 'var(--accent-amber)', flexShrink: 0, marginTop: '0.1rem' }} />
+              <span>
+                Undangan ini masih berstatus{' '}
+                <strong>
+                  {status === 'draft' ? 'Draft' : status === 'archived' ? 'Diarsipkan' : 'Kedaluwarsa'}
+                </strong>
+                . Tautan publik akan menampilkan halaman{' '}
+                <strong>HTTP {status === 'draft' ? '404' : '410'}</strong> sampai undangan dipublikasikan.
+              </span>
+            </div>
+          )}
+
           <div>
             <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, marginBottom: '0.35rem', color: 'var(--text-secondary)' }}>
               Nama Tamu Personal (Opsional)
