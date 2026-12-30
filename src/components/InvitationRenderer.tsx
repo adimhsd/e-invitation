@@ -349,21 +349,34 @@ export function InvitationRenderer({
     })
   );
 
+  const audioElement = ds.musicUrl && !embedded ? (
+    <audio
+      ref={audioRef}
+      src={ds.musicUrl}
+      loop
+      preload="none"
+      onPlay={() => setPlayingMusic(true)}
+      onPause={() => setPlayingMusic(false)}
+    />
+  ) : null;
+
   // Render Cover Screen
   if (!opened && enabled.cover !== false) {
     return (
-      <div
-        className={bodyFont}
-        style={{
-          ...wrapperBg,
-          color: ds.backgroundMode === 'image' ? '#ffffff' : ds.textColor,
-          minHeight: '100vh',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          padding: '1.5rem 1rem',
-        }}
-      >
+      <>
+        {audioElement}
+        <div
+          className={bodyFont}
+          style={{
+            ...wrapperBg,
+            color: ds.backgroundMode === 'image' ? '#ffffff' : ds.textColor,
+            minHeight: '100vh',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '1.5rem 1rem',
+          }}
+        >
         <div
           className={animClass}
           style={{
@@ -457,6 +470,7 @@ export function InvitationRenderer({
           </button>
         </div>
       </div>
+      </>
     );
   }
 
@@ -1046,16 +1060,18 @@ export function InvitationRenderer({
   };
 
   return (
-    <div
-      className={bodyFont}
-      style={{
-        ...wrapperBg,
-        color: ds.textColor,
-        minHeight: embedded ? '100%' : '100vh',
-        padding: embedded ? '0.85rem 0.65rem' : '1.5rem 0.9rem 4rem',
-        position: 'relative',
-      }}
-    >
+    <>
+      {audioElement}
+      <div
+        className={bodyFont}
+        style={{
+          ...wrapperBg,
+          color: ds.textColor,
+          minHeight: embedded ? '100%' : '100vh',
+          padding: embedded ? '0.85rem 0.65rem' : '1.5rem 0.9rem 4rem',
+          position: 'relative',
+        }}
+      >
       <div
         style={{
           maxWidth: embedded ? '100%' : '620px',
@@ -1075,37 +1091,34 @@ export function InvitationRenderer({
         </div>
       </div>
 
-      {/* Music player */}
+      {/* Music player toggle */}
       {ds.musicUrl && !embedded && (
-        <>
-          <audio ref={audioRef} src={ds.musicUrl} loop preload="none" />
-          <button
-            type="button"
-            onClick={toggleMusic}
-            aria-label={playingMusic ? 'Matikan musik' : 'Putar musik'}
-            style={{
-              position: 'fixed',
-              bottom: '1.25rem',
-              right: '1.25rem',
-              zIndex: 50,
-              width: '44px',
-              height: '44px',
-              borderRadius: '999px',
-              border: `2px solid ${ds.primaryColor}`,
-              backgroundColor: ds.surfaceColor,
-              color: ds.primaryColor,
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              cursor: 'pointer',
-              boxShadow: '0 6px 18px rgba(0,0,0,0.35)',
-            }}
-          >
-            <span className={playingMusic ? 'inv-spin' : ''} style={{ display: 'flex' }}>
-              {playingMusic ? <Music size={18} /> : <VolumeX size={18} />}
-            </span>
-          </button>
-        </>
+        <button
+          type="button"
+          onClick={toggleMusic}
+          aria-label={playingMusic ? 'Matikan musik' : 'Putar musik'}
+          style={{
+            position: 'fixed',
+            bottom: '1.25rem',
+            right: '1.25rem',
+            zIndex: 50,
+            width: '44px',
+            height: '44px',
+            borderRadius: '999px',
+            border: `2px solid ${ds.primaryColor}`,
+            backgroundColor: ds.surfaceColor,
+            color: ds.primaryColor,
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            cursor: 'pointer',
+            boxShadow: '0 6px 18px rgba(0,0,0,0.35)',
+          }}
+        >
+          <span className={playingMusic ? 'inv-spin' : ''} style={{ display: 'flex' }}>
+            {playingMusic ? <Music size={18} /> : <VolumeX size={18} />}
+          </span>
+        </button>
       )}
 
       {/* Gallery lightbox */}
@@ -1159,6 +1172,7 @@ export function InvitationRenderer({
           )}
         </div>
       )}
-    </div>
+      </div>
+    </>
   );
 }

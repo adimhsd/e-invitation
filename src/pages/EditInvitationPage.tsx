@@ -42,6 +42,7 @@ import { InvitationRenderer } from '../components/InvitationRenderer';
 import { ShareModal } from '../components/ShareModal';
 import { InvitationStatusBadge } from '../components/StatusBadge';
 import { GoogleGIcon } from '../components/GoogleGIcon';
+import { MusicUrlHelp } from '../components/MusicUrlHelp';
 
 type EditorTab = 'info' | 'design' | 'media' | 'sections' | 'settings';
 
@@ -738,8 +739,9 @@ export function EditInvitationPage() {
                   className="yaru-input"
                   value={inv.designSettings.musicUrl || ''}
                   onChange={(e) => setInv({ ...inv, designSettings: { ...inv.designSettings, musicUrl: e.target.value } })}
-                  placeholder="https://..."
+                  placeholder="https://files.catbox.moe/namafile.mp3"
                 />
+                <MusicUrlHelp url={inv.designSettings.musicUrl} />
               </div>
             </div>
           )}

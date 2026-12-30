@@ -25,6 +25,7 @@ import { compressImageFile } from '../utils/imageCompress';
 import { DEFAULT_WHATSAPP_MESSAGE, slugifyText } from '../utils/whatsapp';
 import { InvitationRenderer } from '../components/InvitationRenderer';
 import { OrnamentDivider } from '../components/Ornaments';
+import { MusicUrlHelp } from '../components/MusicUrlHelp';
 
 export function CreateInvitationPage() {
   const [searchParams] = useSearchParams();
@@ -710,8 +711,9 @@ export function CreateInvitationPage() {
                 className="yaru-input"
                 value={designSettings.musicUrl || ''}
                 onChange={(e) => setDesignSettings((d) => ({ ...d, musicUrl: e.target.value }))}
-                placeholder="https://example.com/musik.mp3"
+                placeholder="https://files.catbox.moe/namafile.mp3"
               />
+              <MusicUrlHelp url={designSettings.musicUrl} />
             </div>
 
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.55rem', paddingTop: '0.5rem', borderTop: '1px solid var(--border-subtle)' }}>
