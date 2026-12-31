@@ -28,3 +28,5 @@ coverage/
 /firebase-applet-config.example.json
 /firebase-blueprint.json
 /.firebaserc
+/docs/
+/LICENSE

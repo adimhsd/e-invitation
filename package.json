@@ -2,6 +2,14 @@
   "name": "e-invitation",
   "private": true,
   "version": "1.0.0",
+  "description": "Platform undangan digital multi-acara responsif (mobile-first) dengan RSVP, buku tamu, daftar tamu personal, QR Code, musik latar, Open Graph WhatsApp, dan dashboard admin.",
+  "license": "MIT",
+  "author": "Adi Muhamad Muhsidi (https://adi-muhamad.my.id)",
+  "homepage": "https://e-invitation.cloud.run",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/adimhsd/e-invitation.git"
+  },
   "type": "module",
   "scripts": {
     "dev": "vite",
