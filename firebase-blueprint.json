@@ -196,6 +196,35 @@
         "createdAt": { "type": "string", "description": "Firestore timestamp" }
       },
       "required": ["invitationId", "ownerId", "createdAt"]
+    },
+    "SiteAnalytics": {
+      "title": "Site Analytics",
+      "description": "Server-only aggregate counters for total and daily WIB (Asia/Jakarta) website visits, Google logins, and new registrations.",
+      "type": "object",
+      "properties": {
+        "date": { "type": "string", "maxLength": 10, "description": "YYYY-MM-DD (daily docs only)" },
+        "totalVisits": { "type": "number", "description": "Total website visits (summary doc)" },
+        "totalLogins": { "type": "number", "description": "Total deduplicated Google logins (summary doc)" },
+        "visits": { "type": "number", "description": "Daily website visits (daily doc)" },
+        "logins": { "type": "number", "description": "Daily deduplicated Google logins (daily doc)" },
+        "newUsers": { "type": "number", "description": "Daily new registered users (daily doc)" },
+        "updatedAt": { "type": "string", "description": "Firestore timestamp" }
+      },
+      "required": ["updatedAt"]
+    },
+    "UserLoginStats": {
+      "title": "User Login Stats",
+      "description": "Server-only per-user Google login telemetry keyed by UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "lastAuthTime": { "type": "number", "description": "Latest Firebase ID token auth_time epoch seconds recorded" },
+        "lastLoginAt": { "type": "string", "description": "Firestore timestamp" },
+        "firstLoginAt": { "type": "string", "description": "Firestore timestamp" },
+        "loginCount": { "type": "number" },
+        "updatedAt": { "type": "string", "description": "Firestore timestamp" }
+      },
+      "required": ["uid", "lastAuthTime", "lastLoginAt", "firstLoginAt", "loginCount", "updatedAt"]
     }
   },
   "firestore": {
@@ -210,6 +239,8 @@
     "/admin_audit_logs/{logId}": { "schema": "AdminAuditLog", "description": "Server-written immutable admin audit trail (admin get/list)" },
     "/admins/{uid}": { "schema": "AdminRegistry", "description": "Server-only admin registry checked by Firestore rules and backend" },
     "/admin_grants/{grantId}": { "schema": "AdminGrant", "description": "Server-only one-time admin grant and revocation state per email" },
-    "/slugs/{slug}": { "schema": "SlugRegistry", "description": "Server-only slug reservation registry" }
+    "/slugs/{slug}": { "schema": "SlugRegistry", "description": "Server-only slug reservation registry" },
+    "/site_analytics/{docId}": { "schema": "SiteAnalytics", "description": "Server-only aggregate website visit and login counters" },
+    "/user_login_stats/{uid}": { "schema": "UserLoginStats", "description": "Server-only per-user login telemetry" }
   }
 }

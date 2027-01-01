@@ -15,6 +15,9 @@ import {
   ExternalLink,
   Search,
   X,
+  LogIn,
+  Globe,
+  BarChart3,
 } from 'lucide-react';
 import { db } from '../firebase';
 import { useAuth } from '../context/AuthContext';
@@ -52,16 +55,29 @@ interface AdminInvitationRow {
   updatedAt: string | null;
 }
 
+interface DailyTrendRow {
+  date: string;
+  visits: number;
+  logins: number;
+  newUsers: number;
+}
+
 interface AdminOverview {
   stats: {
     totalUsers: number;
     activeUsers: number;
+    newUsersToday: number;
+    totalSiteVisits: number;
+    todaySiteVisits: number;
+    totalLogins: number;
+    todayLogins: number;
     totalInvitations: number;
     statusCounts: { draft: number; published: number; archived: number; expired: number };
     totalViews: number;
     totalRsvps: number;
     totalWishes: number;
   };
+  dailyTrends: DailyTrendRow[];
   users: {
     uid: string;
     name: string;
@@ -70,6 +86,8 @@ interface AdminOverview {
     isActive: boolean;
     isAdmin: boolean;
     invitationsCount: number;
+    lastLoginAt: string | null;
+    loginCount: number;
     createdAt: string | null;
   }[];
   invitations: AdminInvitationRow[];
@@ -201,15 +219,21 @@ export function AdminDashboardPage() {
         const nextCursor = typeof data.invitationsNextCursor === 'string' ? data.invitationsNextCursor : null;
         const nextOffset = typeof data.invitationsNextOffset === 'number' ? data.invitationsNextOffset : null;
         setOverview({
-          stats: data.stats || {
-            totalUsers: 0,
-            activeUsers: 0,
-            totalInvitations: 0,
-            statusCounts: { draft: 0, published: 0, archived: 0, expired: 0 },
-            totalViews: 0,
-            totalRsvps: 0,
-            totalWishes: 0,
+          stats: {
+            totalUsers: Number(data.stats?.totalUsers) || 0,
+            activeUsers: Number(data.stats?.activeUsers) || 0,
+            newUsersToday: Number(data.stats?.newUsersToday) || 0,
+            totalSiteVisits: Number(data.stats?.totalSiteVisits) || 0,
+            todaySiteVisits: Number(data.stats?.todaySiteVisits) || 0,
+            totalLogins: Number(data.stats?.totalLogins) || 0,
+            todayLogins: Number(data.stats?.todayLogins) || 0,
+            totalInvitations: Number(data.stats?.totalInvitations) || 0,
+            statusCounts: data.stats?.statusCounts || { draft: 0, published: 0, archived: 0, expired: 0 },
+            totalViews: Number(data.stats?.totalViews) || 0,
+            totalRsvps: Number(data.stats?.totalRsvps) || 0,
+            totalWishes: Number(data.stats?.totalWishes) || 0,
           },
+          dailyTrends: Array.isArray(data.dailyTrends) ? data.dailyTrends : [],
           users: Array.isArray(data.users) ? data.users : [],
           invitations: invList,
           invitationsTotal: total,
@@ -625,29 +649,218 @@ export function AdminDashboardPage() {
         ))}
       </div>
 
-      {tab === 'overview' && overview && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '0.85rem' }}>
-          {[
-            { label: 'Total Pengguna', value: `${overview.stats.totalUsers} (${overview.stats.activeUsers} aktif)`, icon: Users, color: 'var(--color-primary)' },
-            { label: 'Total Undangan', value: overview.stats.totalInvitations, icon: Mail, color: 'var(--accent-info)' },
-            { label: 'Published', value: overview.stats.statusCounts.published, icon: Mail, color: 'var(--accent-emerald)' },
-            { label: 'Draft / Arsip / Exp', value: `${overview.stats.statusCounts.draft} / ${overview.stats.statusCounts.archived} / ${overview.stats.statusCounts.expired}`, icon: Mail, color: 'var(--accent-amber)' },
-            { label: 'Total Pengunjung', value: overview.stats.totalViews, icon: Eye, color: 'var(--color-primary)' },
-            { label: 'RSVP / Ucapan', value: `${overview.stats.totalRsvps} / ${overview.stats.totalWishes}`, icon: MessageSquareHeart, color: 'var(--badge-aubergine-text)' },
-          ].map((k) => {
-            const Icon = k.icon;
-            return (
-              <div key={k.label} className="yaru-card" style={{ padding: '1.05rem' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.45rem' }}>
-                  <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>{k.label}</span>
-                  <Icon size={17} style={{ color: k.color }} />
+      {tab === 'overview' && overview && (() => {
+        const nf = new Intl.NumberFormat('id-ID');
+        const trends = overview.dailyTrends || [];
+        const maxTrend = Math.max(
+          1,
+          ...trends.map((r) => Math.max(r.visits, r.logins, r.newUsers))
+        );
+        const fmtShortDate = (isoDay: string) => {
+          const parts = isoDay.split('-');
+          return parts.length === 3 ? `${parts[2]}/${parts[1]}` : isoDay;
+        };
+        const fmtLongDate = (isoDay: string) => {
+          const parts = isoDay.split('-');
+          if (parts.length !== 3) return isoDay;
+          const dt = new Date(Date.UTC(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2])));
+          return dt.toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' });
+        };
+
+        return (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '1.1rem' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '0.85rem' }}>
+              {[
+                {
+                  label: 'Pengunjung Web',
+                  value: nf.format(overview.stats.totalSiteVisits),
+                  sub: `+${nf.format(overview.stats.todaySiteVisits)} hari ini`,
+                  icon: Globe,
+                  color: 'var(--color-primary)',
+                },
+                {
+                  label: 'Pengguna Google',
+                  value: `${nf.format(overview.stats.totalUsers)} (${nf.format(overview.stats.activeUsers)} aktif)`,
+                  sub: `+${nf.format(overview.stats.newUsersToday)} baru hari ini`,
+                  icon: Users,
+                  color: 'var(--accent-emerald)',
+                },
+                {
+                  label: 'Aktivitas Login',
+                  value: nf.format(overview.stats.totalLogins),
+                  sub: `+${nf.format(overview.stats.todayLogins)} hari ini`,
+                  icon: LogIn,
+                  color: 'var(--accent-info)',
+                },
+                {
+                  label: 'Total Undangan',
+                  value: nf.format(overview.stats.totalInvitations),
+                  sub: `${nf.format(overview.stats.statusCounts.published)} published`,
+                  icon: Mail,
+                  color: 'var(--accent-info)',
+                },
+                {
+                  label: 'Draft / Arsip / Exp',
+                  value: `${overview.stats.statusCounts.draft} / ${overview.stats.statusCounts.archived} / ${overview.stats.statusCounts.expired}`,
+                  sub: 'Status undangan non-aktif',
+                  icon: Mail,
+                  color: 'var(--accent-amber)',
+                },
+                {
+                  label: 'Views Undangan',
+                  value: nf.format(overview.stats.totalViews),
+                  sub: 'Total buka tautan undangan',
+                  icon: Eye,
+                  color: 'var(--color-primary)',
+                },
+                {
+                  label: 'RSVP / Ucapan',
+                  value: `${nf.format(overview.stats.totalRsvps)} / ${nf.format(overview.stats.totalWishes)}`,
+                  sub: 'Total respons tamu',
+                  icon: MessageSquareHeart,
+                  color: 'var(--badge-aubergine-text)',
+                },
+              ].map((k) => {
+                const Icon = k.icon;
+                return (
+                  <div key={k.label} className="yaru-card" style={{ padding: '1.05rem' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.45rem' }}>
+                      <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>{k.label}</span>
+                      <Icon size={17} style={{ color: k.color }} />
+                    </div>
+                    <div className="font-mono-yaru" style={{ fontSize: '1.25rem', fontWeight: 700 }}>{k.value}</div>
+                    <div className="font-mono-yaru" style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginTop: '0.2rem' }}>{k.sub}</div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="yaru-card" style={{ padding: '1.15rem' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.65rem', marginBottom: '1rem' }}>
+                <h2 style={{ margin: 0, fontSize: '1rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                  <BarChart3 size={17} style={{ color: 'var(--color-primary)' }} />
+                  Tren 14 Hari Terakhir (WIB)
+                </h2>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.85rem', fontSize: '0.76rem', color: 'var(--text-secondary)' }}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
+                    <span style={{ width: '10px', height: '10px', borderRadius: '3px', backgroundColor: 'var(--color-primary)', display: 'inline-block' }} />
+                    Pengunjung Web
+                  </span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
+                    <span style={{ width: '10px', height: '10px', borderRadius: '3px', backgroundColor: 'var(--accent-info)', display: 'inline-block' }} />
+                    Login Google
+                  </span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
+                    <span style={{ width: '10px', height: '10px', borderRadius: '3px', backgroundColor: 'var(--accent-emerald)', display: 'inline-block' }} />
+                    Pendaftar Baru
+                  </span>
                 </div>
-                <div className="font-mono-yaru" style={{ fontSize: '1.3rem', fontWeight: 700 }}>{k.value}</div>
               </div>
-            );
-          })}
-        </div>
-      )}
+
+              {trends.length === 0 ? (
+                <div style={{ padding: '1.25rem 0', color: 'var(--text-muted)', fontSize: '0.85rem', textAlign: 'center' }}>
+                  Belum ada data tren harian.
+                </div>
+              ) : (
+                <>
+                  <div style={{ overflowX: 'auto', paddingBottom: '0.4rem' }}>
+                    <div
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: `repeat(${trends.length}, minmax(34px, 1fr))`,
+                        gap: '0.45rem',
+                        alignItems: 'end',
+                        minWidth: '540px',
+                        paddingTop: '0.6rem',
+                      }}
+                    >
+                      {trends.map((row) => {
+                        const visitPct = row.visits > 0 ? Math.max(6, Math.round((row.visits / maxTrend) * 100)) : 2;
+                        const loginPct = row.logins > 0 ? Math.max(6, Math.round((row.logins / maxTrend) * 100)) : 2;
+                        const newUserPct = row.newUsers > 0 ? Math.max(6, Math.round((row.newUsers / maxTrend) * 100)) : 2;
+                        return (
+                          <div
+                            key={row.date}
+                            title={`${fmtLongDate(row.date)} — ${row.visits} kunjungan, ${row.logins} login, ${row.newUsers} pendaftar baru`}
+                            style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.35rem' }}
+                          >
+                            <div
+                              style={{
+                                height: '124px',
+                                width: '100%',
+                                display: 'flex',
+                                alignItems: 'flex-end',
+                                justifyContent: 'center',
+                                gap: '3px',
+                                borderBottom: '1px solid var(--border-subtle)',
+                                paddingBottom: '4px',
+                              }}
+                            >
+                              <div
+                                style={{
+                                  width: '8px',
+                                  height: `${visitPct}%`,
+                                  borderRadius: '3px 3px 0 0',
+                                  backgroundColor: 'var(--color-primary)',
+                                  opacity: row.visits > 0 ? 1 : 0.22,
+                                }}
+                              />
+                              <div
+                                style={{
+                                  width: '8px',
+                                  height: `${loginPct}%`,
+                                  borderRadius: '3px 3px 0 0',
+                                  backgroundColor: 'var(--accent-info)',
+                                  opacity: row.logins > 0 ? 1 : 0.22,
+                                }}
+                              />
+                              <div
+                                style={{
+                                  width: '8px',
+                                  height: `${newUserPct}%`,
+                                  borderRadius: '3px 3px 0 0',
+                                  backgroundColor: 'var(--accent-emerald)',
+                                  opacity: row.newUsers > 0 ? 1 : 0.22,
+                                }}
+                              />
+                            </div>
+                            <span className="font-mono-yaru" style={{ fontSize: '0.67rem', color: 'var(--text-muted)' }}>
+                              {fmtShortDate(row.date)}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div style={{ overflowX: 'auto', marginTop: '0.85rem', borderTop: '1px solid var(--border-subtle)', paddingTop: '0.5rem' }}>
+                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem' }}>
+                      <thead>
+                        <tr style={{ textAlign: 'left', color: 'var(--text-muted)', borderBottom: '1px solid var(--border-subtle)' }}>
+                          <th style={{ padding: '0.45rem 0.6rem' }}>Tanggal</th>
+                          <th style={{ padding: '0.45rem 0.6rem', textAlign: 'right' }}>Pengunjung Web</th>
+                          <th style={{ padding: '0.45rem 0.6rem', textAlign: 'right' }}>Login Google</th>
+                          <th style={{ padding: '0.45rem 0.6rem', textAlign: 'right' }}>Pendaftar Baru</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {[...trends].reverse().map((row) => (
+                          <tr key={row.date} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
+                            <td className="font-mono-yaru" style={{ padding: '0.42rem 0.6rem', color: 'var(--text-secondary)' }}>{fmtLongDate(row.date)}</td>
+                            <td className="font-mono-yaru" style={{ padding: '0.42rem 0.6rem', textAlign: 'right', color: row.visits > 0 ? 'var(--color-primary)' : 'var(--text-muted)', fontWeight: row.visits > 0 ? 700 : 400 }}>{nf.format(row.visits)}</td>
+                            <td className="font-mono-yaru" style={{ padding: '0.42rem 0.6rem', textAlign: 'right', color: row.logins > 0 ? 'var(--accent-info)' : 'var(--text-muted)', fontWeight: row.logins > 0 ? 700 : 400 }}>{nf.format(row.logins)}</td>
+                            <td className="font-mono-yaru" style={{ padding: '0.42rem 0.6rem', textAlign: 'right', color: row.newUsers > 0 ? 'var(--accent-emerald)' : 'var(--text-muted)', fontWeight: row.newUsers > 0 ? 700 : 400 }}>{nf.format(row.newUsers)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {tab === 'users' && overview && (
         <div className="yaru-card" style={{ overflowX: 'auto' }}>
@@ -657,6 +870,7 @@ export function AdminDashboardPage() {
                 <th style={{ padding: '0.75rem 0.9rem' }}>Pengguna</th>
                 <th style={{ padding: '0.75rem 0.7rem' }}>Email</th>
                 <th style={{ padding: '0.75rem 0.7rem' }}>Undangan</th>
+                <th style={{ padding: '0.75rem 0.7rem' }}>Login Terakhir</th>
                 <th style={{ padding: '0.75rem 0.7rem' }}>Status</th>
                 <th style={{ padding: '0.75rem 0.9rem', textAlign: 'right' }}>Aksi</th>
               </tr>
@@ -687,6 +901,20 @@ export function AdminDashboardPage() {
                     </td>
                     <td className="font-mono-yaru" style={{ padding: '0.7rem 0.7rem', color: 'var(--text-secondary)' }}>{u.email}</td>
                     <td className="font-mono-yaru" style={{ padding: '0.7rem 0.7rem' }}>{u.invitationsCount}</td>
+                    <td className="font-mono-yaru" style={{ padding: '0.7rem 0.7rem', fontSize: '0.76rem', color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
+                      {u.lastLoginAt ? (
+                        <>
+                          {formatTimestampId(u.lastLoginAt)}
+                          {u.loginCount > 0 && (
+                            <span style={{ color: 'var(--text-muted)', marginLeft: '0.35rem' }}>
+                              ({u.loginCount}x)
+                            </span>
+                          )}
+                        </>
+                      ) : (
+                        <span style={{ color: 'var(--text-muted)' }}>Belum tercatat</span>
+                      )}
+                    </td>
                     <td style={{ padding: '0.7rem 0.7rem' }}>
                       <span
                         className="yaru-pill"

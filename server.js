@@ -331,6 +331,138 @@ function toMillis(val) {
   return Number.isNaN(parsed) ? 0 : parsed;
 }
 
+const JAKARTA_DATE_FMT = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Jakarta',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+function getJakartaDateKey(date = new Date()) {
+  const parts = JAKARTA_DATE_FMT.formatToParts(date);
+  const y = parts.find((p) => p.type === 'year')?.value || '1970';
+  const m = parts.find((p) => p.type === 'month')?.value || '01';
+  const d = parts.find((p) => p.type === 'day')?.value || '01';
+  return `${y}-${m}-${d}`;
+}
+
+function getRecentJakartaDateKeys(days = 14) {
+  const out = [];
+  const nowMs = Date.now();
+  for (let i = days - 1; i >= 0; i -= 1) {
+    out.push(getJakartaDateKey(new Date(nowMs - i * 86400000)));
+  }
+  return Array.from(new Set(out));
+}
+
+const BOT_UA_RE = /bot|crawl|spider|slurp|facebookexternalhit|whatsapp|telegrambot|twitterbot|linkedinbot|discordbot|pinterest|preview|headless|curl|wget|python-requests|go-http-client|lighthouse|pagespeed|uptime|monitor|pingdom|ahrefs|semrush/i;
+function isLikelyBot(req) {
+  const ua = typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'].trim() : '';
+  return !ua || ua.length < 10 || BOT_UA_RE.test(ua);
+}
+
+const MAX_AUTH_SESSION_CACHE = 5000;
+const recordedAuthSessions = new Map();
+function rememberAuthSession(key) {
+  recordedAuthSessions.delete(key);
+  if (recordedAuthSessions.size >= MAX_AUTH_SESSION_CACHE) {
+    const oldest = recordedAuthSessions.keys().next().value;
+    if (oldest !== undefined) recordedAuthSessions.delete(oldest);
+  }
+  recordedAuthSessions.set(key, Date.now());
+}
+
+let publicStatsCache = { data: null, fetchedAt: 0 };
+const PUBLIC_STATS_TTL_MS = 2 * 60 * 1000;
+async function getPublicStats(forceRefresh = false) {
+  const now = Date.now();
+  if (!forceRefresh && publicStatsCache.data && now - publicStatsCache.fetchedAt < PUBLIC_STATS_TTL_MS) {
+    return publicStatsCache.data;
+  }
+  const [summarySnap, usersCountSnap] = await Promise.all([
+    db.collection('site_analytics').doc('summary').get(),
+    db.collection('users').count().get(),
+  ]);
+  const summary = summarySnap.exists ? (summarySnap.data() || {}) : {};
+  const data = {
+    totalVisits: Math.max(0, Number(summary.totalVisits) || 0),
+    totalUsers: Math.max(0, Number(usersCountSnap.data().count) || 0),
+  };
+  publicStatsCache = { data, fetchedAt: now };
+  return data;
+}
+
+async function recordUserLoginIfNew(decodedUser) {
+  if (!decodedUser || !decodedUser.uid || decodedUser.email_verified !== true) return;
+  const uid = String(decodedUser.uid);
+  const authTime = Number(decodedUser.auth_time) || 0;
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(uid) || authTime <= 0) return;
+  const sessionKey = `${uid}:${authTime}`;
+  if (recordedAuthSessions.has(sessionKey)) return;
+
+  const userRef = db.collection('users').doc(uid);
+  const statRef = db.collection('user_login_stats').doc(uid);
+  const summaryRef = db.collection('site_analytics').doc('summary');
+  const todayKey = getJakartaDateKey();
+  const dailyRef = db.collection('site_analytics').doc(`daily_${todayKey}`);
+
+  let isNewUserToday = false;
+  let shouldRemember = false;
+  await db.runTransaction(async (tx) => {
+    const [userSnap, statSnap] = await Promise.all([tx.get(userRef), tx.get(statRef)]);
+    if (!userSnap.exists || userSnap.data()?.isActive !== true) {
+      return;
+    }
+    const existing = statSnap.exists ? (statSnap.data() || {}) : null;
+    if (existing && Number(existing.lastAuthTime) >= authTime) {
+      shouldRemember = true;
+      return;
+    }
+    const userCreatedIso = toIso(userSnap.data()?.createdAt);
+    const userCreatedKey = userCreatedIso ? getJakartaDateKey(new Date(userCreatedIso)) : '';
+    isNewUserToday = !existing && userCreatedKey === todayKey;
+
+    const now = FieldValue.serverTimestamp();
+    if (!existing) {
+      tx.set(statRef, {
+        uid,
+        lastAuthTime: authTime,
+        lastLoginAt: now,
+        firstLoginAt: now,
+        loginCount: 1,
+        updatedAt: now,
+      });
+    } else {
+      tx.set(statRef, {
+        uid,
+        lastAuthTime: authTime,
+        lastLoginAt: now,
+        firstLoginAt: existing.firstLoginAt || now,
+        loginCount: FieldValue.increment(1),
+        updatedAt: now,
+      }, { merge: true });
+    }
+    tx.set(summaryRef, {
+      totalLogins: FieldValue.increment(1),
+      updatedAt: now,
+    }, { merge: true });
+    tx.set(dailyRef, {
+      date: todayKey,
+      logins: FieldValue.increment(1),
+      ...(isNewUserToday ? { newUsers: FieldValue.increment(1) } : {}),
+      updatedAt: now,
+    }, { merge: true });
+    shouldRemember = true;
+  });
+
+  if (shouldRemember) {
+    rememberAuthSession(sessionKey);
+  }
+  if (isNewUserToday) {
+    publicStatsCache.fetchedAt = 0;
+  }
+}
+
 let seededTemplatesPromise = null;
 async function ensureDefaultTemplates() {
   if (!seededTemplatesPromise) {
@@ -822,7 +954,12 @@ app.get('/api/auth/session', requireAuth, async (req, res) => {
     if (!checkRateLimit(`auth-session:${req.user.uid}`, 120, 15 * 60 * 1000)) {
       return res.status(429).json({ error: 'Terlalu banyak permintaan. Silakan coba beberapa saat lagi.' });
     }
-    const isAdmin = await resolveAdminStatus(req.user);
+    const [isAdmin] = await Promise.all([
+      resolveAdminStatus(req.user),
+      recordUserLoginIfNew(req.user).catch((err) => {
+        console.warn('recordUserLoginIfNew warning:', err?.message || err);
+      }),
+    ]);
     return res.json({ ok: true, uid: req.user.uid, isAdmin });
   } catch (err) {
     console.error('GET /api/auth/session error:', err?.message || err);
@@ -852,6 +989,73 @@ app.get('/api/public/config', async (req, res) => {
   } catch (err) {
     console.error('GET /api/public/config error:', err);
     return res.json(DEFAULT_SETTINGS);
+  }
+});
+
+app.get('/api/public/stats', async (req, res) => {
+  try {
+    if (!checkRateLimit(`pub-stats:${getClientIp(req)}`, 180, 15 * 60 * 1000)) {
+      return res.status(429).json({ error: 'Terlalu banyak permintaan. Silakan coba beberapa saat lagi.' });
+    }
+    const stats = await getPublicStats();
+    res.setHeader('Cache-Control', 'public, max-age=60');
+    return res.json(stats);
+  } catch (err) {
+    console.error('GET /api/public/stats error:', err?.message || err);
+    return res.json({ totalVisits: 0, totalUsers: 0 });
+  }
+});
+
+app.post('/api/public/visit', async (req, res) => {
+  try {
+    const ip = getClientIp(req);
+    if (!checkRateLimit(`pub-visit-ip:${ip}`, 30, 15 * 60 * 1000)) {
+      return res.status(429).json({ error: 'Terlalu banyak permintaan.' });
+    }
+    const fetchSite = typeof req.headers['sec-fetch-site'] === 'string'
+      ? req.headers['sec-fetch-site'].toLowerCase()
+      : '';
+    if (isLikelyBot(req) || (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none')) {
+      const stats = await getPublicStats();
+      return res.json({ ok: true, counted: false, stats });
+    }
+    if (
+      !checkRateLimit(`visit-dedup:${ip}`, 1, 30 * 60 * 1000) ||
+      !checkRateLimit('site-visit-global', 500, 60 * 1000)
+    ) {
+      const stats = await getPublicStats();
+      return res.json({ ok: true, counted: false, deduped: true, stats });
+    }
+
+    const todayKey = getJakartaDateKey();
+    const now = FieldValue.serverTimestamp();
+    const batch = db.batch();
+    batch.set(
+      db.collection('site_analytics').doc('summary'),
+      { totalVisits: FieldValue.increment(1), updatedAt: now },
+      { merge: true }
+    );
+    batch.set(
+      db.collection('site_analytics').doc(`daily_${todayKey}`),
+      { date: todayKey, visits: FieldValue.increment(1), updatedAt: now },
+      { merge: true }
+    );
+    await batch.commit();
+
+    let stats;
+    if (publicStatsCache.data) {
+      publicStatsCache.data = {
+        ...publicStatsCache.data,
+        totalVisits: publicStatsCache.data.totalVisits + 1,
+      };
+      stats = publicStatsCache.data;
+    } else {
+      stats = await getPublicStats(true);
+    }
+    return res.json({ ok: true, counted: true, stats });
+  } catch (err) {
+    console.error('POST /api/public/visit error:', err?.message || err);
+    return res.status(500).json({ error: 'Gagal mencatat kunjungan.' });
   }
 });
 
@@ -2245,11 +2449,12 @@ app.delete('/api/account', requireAuth, async (req, res) => {
       }
     }
     const residualCols = ['slugs', 'invitation_media', 'guests', 'rsvps', 'wishes'];
-    const settledResidual = await Promise.allSettled(
-      residualCols.map((col) => deleteByField(col, 'ownerId', uid))
-    );
+    const settledResidual = await Promise.allSettled([
+      ...residualCols.map((col) => deleteByField(col, 'ownerId', uid)),
+      db.collection('user_login_stats').doc(uid).delete(),
+    ]);
     const residualFailures = settledResidual
-      .map((r, idx) => (r.status === 'rejected' ? { collection: residualCols[idx], error: r.reason?.message || String(r.reason) } : null))
+      .map((r, idx) => (r.status === 'rejected' ? { collection: residualCols[idx] || 'user_login_stats', error: r.reason?.message || String(r.reason) } : null))
       .filter(Boolean);
     if (residualFailures.length > 0) {
       cleanupIncomplete = true;
@@ -2313,7 +2518,20 @@ app.get('/api/admin/overview', requireAuth, requireAdmin, async (req, res) => {
       return res.status(429).json({ error: 'Terlalu banyak permintaan. Mohon tunggu sebentar.' });
     }
     await Promise.all([ensureDefaultTemplates(), ensurePlatformSettings()]);
-    const [usersSnap, adminsSnap, grantsSnap, invSnap, rsvpsCountSnap, wishesCountSnap, logsSnap] = await Promise.all([
+    const recentDates = getRecentJakartaDateKeys(14);
+    const dailyRefs = recentDates.map((d) => db.collection('site_analytics').doc(`daily_${d}`));
+    const [
+      usersSnap,
+      adminsSnap,
+      grantsSnap,
+      invSnap,
+      rsvpsCountSnap,
+      wishesCountSnap,
+      logsSnap,
+      analyticsSummarySnap,
+      dailySnaps,
+      loginStatsSnap,
+    ] = await Promise.all([
       db.collection('users').select('name', 'email', 'photoURL', 'organization', 'isActive', 'createdAt').get(),
       db.collection('admins').get(),
       db.collection('admin_grants').select('status').get(),
@@ -2321,6 +2539,9 @@ app.get('/api/admin/overview', requireAuth, requireAdmin, async (req, res) => {
       db.collection('rsvps').count().get(),
       db.collection('wishes').count().get(),
       db.collection('admin_audit_logs').orderBy('createdAt', 'desc').limit(51).get(),
+      db.collection('site_analytics').doc('summary').get(),
+      db.getAll(...dailyRefs),
+      db.collection('user_login_stats').select('lastLoginAt', 'loginCount').get(),
     ]);
 
     const activeAdminUids = new Set();
@@ -2331,14 +2552,42 @@ app.get('/api/admin/overview', requireAuth, requireAdmin, async (req, res) => {
     }
     const allGrantEmails = new Set(grantsSnap.docs.map((d) => d.id.toLowerCase()));
 
+    const loginStatsMap = new Map();
+    for (const d of loginStatsSnap.docs) {
+      const s = d.data() || {};
+      loginStatsMap.set(d.id, {
+        lastLoginAt: toIso(s.lastLoginAt),
+        loginCount: Math.max(0, Number(s.loginCount) || 0),
+      });
+    }
+
     const userMap = new Map();
+    const usersCreatedByDate = {};
     for (const doc of usersSnap.docs) {
       const u = doc.data();
       userMap.set(doc.id, {
         name: u.name || 'Pengguna',
         email: u.email || '',
       });
+      const createdIso = toIso(u.createdAt);
+      if (createdIso) {
+        const dk = getJakartaDateKey(new Date(createdIso));
+        usersCreatedByDate[dk] = (usersCreatedByDate[dk] || 0) + 1;
+      }
     }
+
+    const analyticsSummary = analyticsSummarySnap.exists ? (analyticsSummarySnap.data() || {}) : {};
+    const dailyTrends = recentDates.map((date, idx) => {
+      const snap = dailySnaps[idx];
+      const d = snap?.exists ? (snap.data() || {}) : {};
+      return {
+        date,
+        visits: Math.max(0, Number(d.visits) || 0),
+        logins: Math.max(0, Number(d.logins) || 0),
+        newUsers: Math.max(0, Number(d.newUsers) || 0, usersCreatedByDate[date] || 0),
+      };
+    });
+    const todayTrend = dailyTrends[dailyTrends.length - 1] || { visits: 0, logins: 0, newUsers: 0 };
 
     const invCountByUser = {};
     const statusCounts = { draft: 0, published: 0, archived: 0, expired: 0 };
@@ -2384,6 +2633,7 @@ app.get('/api/admin/overview', requireAuth, requireAdmin, async (req, res) => {
         const isUserAdmin =
           activeAdminUids.has(doc.id) ||
           isUnclaimedInitialAdmin(emailLower, allAdminDocUids.has(doc.id), allGrantEmails.has(emailLower));
+        const loginStat = loginStatsMap.get(doc.id);
         return {
           uid: doc.id,
           name: u.name || 'Pengguna',
@@ -2393,6 +2643,8 @@ app.get('/api/admin/overview', requireAuth, requireAdmin, async (req, res) => {
           isActive: u.isActive !== false,
           isAdmin: isUserAdmin,
           invitationsCount: invCountByUser[doc.id] || 0,
+          lastLoginAt: loginStat?.lastLoginAt || null,
+          loginCount: loginStat?.loginCount || 0,
           createdAt: toIso(u.createdAt),
         };
       })
@@ -2410,12 +2662,18 @@ app.get('/api/admin/overview', requireAuth, requireAdmin, async (req, res) => {
       stats: {
         totalUsers: users.length,
         activeUsers: users.filter((u) => u.isActive).length,
+        newUsersToday: todayTrend.newUsers,
+        totalSiteVisits: Math.max(0, Number(analyticsSummary.totalVisits) || 0),
+        todaySiteVisits: todayTrend.visits,
+        totalLogins: Math.max(0, Number(analyticsSummary.totalLogins) || 0),
+        todayLogins: todayTrend.logins,
         totalInvitations: invSnap.size,
         statusCounts,
         totalViews,
         totalRsvps: rsvpsCountSnap.data().count || 0,
         totalWishes: wishesCountSnap.data().count || 0,
       },
+      dailyTrends,
       users,
       invitations,
       invitationsTotal: allInvitations.length,

@@ -13,6 +13,8 @@ rules_version = '2';
 // - admins/{uid}: server-only admin registry (isActive bool)
 // - admin_grants/{grantId}: server-only one-time admin grant registry (also checked in isAdmin() bootstrap fallback)
 // - slugs/{slug}: server-only uniqueness registry
+// - site_analytics/{docId}: server-only aggregate counters (summary, daily_YYYY-MM-DD)
+// - user_login_stats/{uid}: server-only per-user Google login telemetry (lastAuthTime, lastLoginAt, firstLoginAt, loginCount)
 //
 // Access Matrix:
 // - users/{userId}: get: owner; list: deny; create: owner (verified email checked first, schema validated first, role=='user', isActive==true, timestamps==request.time); update: owner & verified email & resource.isActive==true (immutable uid/email/role/isActive/createdAt); delete: deny
@@ -27,6 +29,8 @@ rules_version = '2';
 // - admins/{uid}: read, write: deny
 // - admin_grants/{grantId}: read, write: deny
 // - slugs/{slug}: read, write: deny
+// - site_analytics/{docId}: read, write: deny
+// - user_login_stats/{uid}: read, write: deny
 
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -393,6 +397,14 @@ service cloud.firestore {
     }
 
     match /slugs/{slug} {
+      allow read, write: if false;
+    }
+
+    match /site_analytics/{docId} {
+      allow read, write: if false;
+    }
+
+    match /user_login_stats/{uid} {
       allow read, write: if false;
     }
 
